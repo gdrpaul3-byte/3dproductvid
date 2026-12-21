@@ -260,6 +260,27 @@
         0.12
       ],
       "depthWrite_when_transparent": false
+    },
+    "dot_matrix_hologram": {
+      "baseColor": "#0E1420",
+      "transmission": 0.6,
+      "note": "표면 발광 격자 점, 윤곽 골드 앰버 림"
+    },
+    "frosted_glass_vertebra": {
+      "baseColor": "#E6EEF5",
+      "transmission": 0.8,
+      "roughness": 0.35,
+      "disc_emissive": "#FFE14A",
+      "spinal_cord": "#FF8A1F"
+    },
+    "roller_contact_glow": {
+      "emissive": "#FFF1D6",
+      "note": "롤러 접촉 테두리 크림/아이보리 발광(A2)"
+    },
+    "hud_white_line": {
+      "color": "#FFFFFF",
+      "line_width_px": 1.5,
+      "opacity": 0.9
     }
   },
   "kinematics": {
@@ -476,5 +497,95 @@
     "라벨끼리 겹치거나 화면 밖으로 나가지 않게",
     "같은 클립 반복으로 길이 채우지 않기",
     "프레임별 PNG를 수천 장 디스크에 쌓지 말고 ffmpeg로 직접 파이프"
+  ],
+  "style_archetypes": {
+    "primary": [
+      "A4_split_screen_chassis_reveal",
+      "A2_dot_matrix_human_glass_spine_hud"
+    ],
+    "secondary": [
+      "A1_high_key_turntable"
+    ],
+    "doc": "docs/zespa_and_ref_breakdown.md#5-4가지-3d-샷-아키타입"
+  },
+  "style_variants": {
+    "A2_dot_matrix_human_glass_spine_hud": {
+      "background": "어두운 차콜/네이비 #12161F",
+      "human": "반투명 홀로그램 도트 매트릭스 인체. 어두운 유리 같은 피부 실루엣 위 미세 발광 격자 점, 목·어깨 윤곽에 따뜻한 골드 앰버 림 글로우 #E8B46A",
+      "spine": "반투명 젖빛 유리 척추뼈, 노랗게 빛나는 추간판 #FFE14A, 가는 주황 척수 선 #FF8A1F",
+      "rollers": "어두운 광택 금속 관절 암/롤러, 접촉 테두리는 따뜻한 크림/아이보리 발광",
+      "hud": "얇은 흰색 기술 HUD: 세로·가로 십자 가이드선 + 롤러 접촉 부위를 감싸는 가운데 타깃 원 레티클",
+      "views": [
+        "경추 클로즈업 컷어웨이 측면(GIF 1)",
+        "뒤쪽 등 상부 대칭 주무름(GIF 2)"
+      ]
+    },
+    "A4_split_screen_chassis_reveal": {
+      "background": "분위기 있는 어두운 배경",
+      "chassis": "광택+무광 검정 섀시·트랙·기어, 강한 림 라이트로 배경과 분리",
+      "rollers": "선명한 무광 고무 주황 롤러가 트랙을 따라 주무름. 이 참고 영상의 롤러 색은 주황이며, 우리 제품 롤러는 밝은 보라 — 색 적용은 사용자 확인",
+      "sequence": "위/아래 분할 화면 롤러 클로즈업 → 한 화면으로 합침 → 뒤로 빠지며 오빗해 섀시 전체 공개"
+    }
+  },
+  "added_parts_for_style": [
+    {
+      "id": "dot_matrix_human",
+      "name": "도트 매트릭스 반투명 인체(상체)",
+      "material": "dot_matrix_hologram",
+      "optional": true
+    },
+    {
+      "id": "glass_spine",
+      "name": "유리 척추 + 추간판 + 척수",
+      "material": "frosted_glass_vertebra",
+      "parent": "dot_matrix_human",
+      "optional": true
+    },
+    {
+      "id": "hud_reticle",
+      "name": "HUD 십자선·타깃 레티클",
+      "type": "screen_overlay",
+      "optional": true
+    }
+  ],
+  "style_shots": [
+    {
+      "id": "split_screen_rollers",
+      "archetype": "A4",
+      "desc": "위/아래 분할 화면: 위는 상단 롤러, 아래는 하단 롤러 클로즈업이 트랙을 따라 주무름",
+      "duration_s": 3
+    },
+    {
+      "id": "split_merge",
+      "archetype": "A4",
+      "desc": "분할선이 사라지며 한 화면으로 합침",
+      "duration_s": 1.5
+    },
+    {
+      "id": "chassis_pullback",
+      "archetype": "A4",
+      "desc": "카메라가 뒤로 빠지며 오빗, 림 라이트 받은 검정 섀시·트랙·기어 전체 공개",
+      "duration_s": 3.5
+    },
+    {
+      "id": "cervical_closeup",
+      "archetype": "A2",
+      "desc": "도트 매트릭스 인체 목 측면, 유리 경추·노란 추간판·주황 척수, 롤러가 경추 아래를 누름",
+      "duration_s": 4
+    },
+    {
+      "id": "rear_upper_back_hud",
+      "archetype": "A2",
+      "desc": "뒤쪽 대칭 구도, 흰 HUD 십자선과 타깃 레티클 안에서 양쪽 암이 등 상부를 대칭으로 주무름",
+      "duration_s": 4
+    }
+  ],
+  "suggested_timeline_with_style_shots": [
+    "A1 외관 히어로(선택)",
+    "기존 hero/cutaway",
+    "split_screen_rollers → split_merge → chassis_pullback",
+    "기존 4자유도(travel_y, width_x, depth_z, spin)를 A4 다크 림라이트 또는 A2 안에서",
+    "cervical_closeup → rear_upper_back_hud",
+    "reassemble"
   ]
 }

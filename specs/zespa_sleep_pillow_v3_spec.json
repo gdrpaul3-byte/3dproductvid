@@ -1,0 +1,347 @@
+{
+  "$schema_note": "제스파 수면참견 V3:단잠 마사지 베개 3D 시연 씬 사양. 치수는 상세페이지 사양표 값, 내부 롤러 크기·위치는 상세 이미지 기준 추정(placeholder).",
+  "project": "zespa_sleep_pillow_v3",
+  "product": {
+    "name_ko": "수면참견V3:단잠 마사지 베개",
+    "model": "ZP5840",
+    "source": "https://zespamshop.co.kr/product/제스파-수면참견-v3-마사지-베개/975/",
+    "size_mm": {
+      "width": 620,
+      "depth": 430,
+      "height": 140,
+      "note": "사양표 약 62×43×14cm"
+    },
+    "weight_kg": 2.3,
+    "battery": "7.4Vdc 2000mAh, 충전식 무선, 충전 약 3시간",
+    "timer_min": {
+      "recovery": 15,
+      "deep_sleep": 20,
+      "warmth": 20
+    },
+    "neck_curve_heights_cm": [
+      7,
+      10
+    ],
+    "colors": [
+      "white"
+    ]
+  },
+  "features": {
+    "zones": [
+      "온열부(위)",
+      "머리 받침(가운데, 에어 매쉬)",
+      "마사지부(아래, 넥 커브 존)"
+    ],
+    "hidden_massage_balls": "주황 고무 덤벨형 롤러. 마사지 종료 후 목에 닿지 않는 위치로 하강",
+    "heat": "목어깨 온열 레이어. 온기 모드에서는 안마 정지, 온열만 작동",
+    "modes": {
+      "recovery": "자동. 안마구 정·역방향 자동 전환, 이완/진정 모드로 구성",
+      "deep_sleep": "수동. 안마 속도 3단계, 방향 전환 가능",
+      "warmth": "온열 단독"
+    },
+    "controls": [
+      "전원(3초 길게)",
+      "안마구 방향 전환",
+      "회복 모드",
+      "단잠 모드",
+      "온기 모드",
+      "충전 표시등"
+    ],
+    "cover": "소프트 커버 탈부착·세탁 가능. 코튼 100% 커버 증정, 아이스 실크 냉감 커버 별매"
+  },
+  "style_archetypes": [
+    "A1_high_key_turntable",
+    "A4_boolean_cutaway",
+    "A2_dot_matrix_human_glass_spine"
+  ],
+  "output": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration_s": 24,
+    "aspect_alt": "1080x1920",
+    "codec": "h264 yuv420p crf18"
+  },
+  "units": "mm, Y up, +Z = 베개 앞(조작부 쪽)",
+  "parts": [
+    {
+      "id": "foam_body",
+      "name": "메모리폼 베개 본체",
+      "material": "white_dimpled_memory_foam",
+      "shape": "나비형 윤곽, 가운데 머리 받침 홈, 양쪽 넥 커브 존 높이 다름",
+      "cutaway_role": "boolean_window"
+    },
+    {
+      "id": "soft_cover",
+      "name": "소프트 커버",
+      "material": "white_cotton_cover",
+      "parent": "foam_body",
+      "optional": true
+    },
+    {
+      "id": "control_panel",
+      "name": "조작부",
+      "material": "white_matte_panel",
+      "parent": "foam_body",
+      "buttons": 5
+    },
+    {
+      "id": "heat_layer",
+      "name": "온열 레이어",
+      "material": "heat_layer_orange",
+      "parent": "foam_body",
+      "explode_vector": [
+        0,
+        120,
+        0
+      ]
+    },
+    {
+      "id": "air_mesh",
+      "name": "머리 받침 에어 매쉬",
+      "material": "air_mesh_blue",
+      "parent": "foam_body"
+    },
+    {
+      "id": "mount_rods",
+      "name": "금속 장착 축",
+      "material": "shiny_metal_rod",
+      "parent": "foam_body",
+      "placeholder": true
+    },
+    {
+      "id": "roller_left",
+      "name": "좌 히든 안마볼(덤벨형)",
+      "material": "orange_rubber_roller",
+      "parent": "mount_rods",
+      "dof": [
+        "spin",
+        "hide_descent"
+      ],
+      "placeholder": true
+    },
+    {
+      "id": "roller_right",
+      "name": "우 히든 안마볼(덤벨형)",
+      "material": "orange_rubber_roller",
+      "parent": "mount_rods",
+      "dof": [
+        "spin",
+        "hide_descent"
+      ],
+      "placeholder": true
+    },
+    {
+      "id": "human_head_neck",
+      "name": "도트 매트릭스 머리·목",
+      "material": "dot_matrix_hologram",
+      "optional": true
+    },
+    {
+      "id": "cervical_spine",
+      "name": "유리 경추 + 추간판 + 척수",
+      "material": "frosted_glass_vertebra",
+      "parent": "human_head_neck",
+      "optional": true
+    }
+  ],
+  "materials": {
+    "white_dimpled_memory_foam": {
+      "baseColor": "#F4F3EF",
+      "roughness": 0.85,
+      "note": "표면 작은 딤플 노멀맵, 밝은 흰색"
+    },
+    "white_cotton_cover": {
+      "baseColor": "#F7F7F5",
+      "roughness": 0.95
+    },
+    "white_matte_panel": {
+      "baseColor": "#EDEDEA",
+      "roughness": 0.5
+    },
+    "heat_layer_orange": {
+      "baseColor": "#FF6A2A",
+      "emissive": "#FF4A1A",
+      "emissiveIntensity_range": [
+        0,
+        1.2
+      ],
+      "opacity": 0.85
+    },
+    "air_mesh_blue": {
+      "baseColor": "#9FD3F0",
+      "opacity": 0.6
+    },
+    "shiny_metal_rod": {
+      "baseColor": "#B8BCC2",
+      "metalness": 1,
+      "roughness": 0.2
+    },
+    "orange_rubber_roller": {
+      "baseColor": "#FF6A1F",
+      "roughness": 0.55,
+      "note": "무광 고무, 덤벨형, 돌기 뚜렷"
+    },
+    "dot_matrix_hologram": {
+      "baseColor": "#0E1420",
+      "transmission": 0.6,
+      "note": "표면 발광 격자 점, 목·어깨 윤곽 골드 앰버 림 #E8B46A"
+    },
+    "frosted_glass_vertebra": {
+      "baseColor": "#E6EEF5",
+      "transmission": 0.8,
+      "roughness": 0.35,
+      "disc_emissive": "#FFE14A",
+      "spinal_cord": "#FF8A1F"
+    }
+  },
+  "kinematics": {
+    "spin": "좌우 롤러가 안쪽으로 마주 보며 회전(참고 영상 4). 방향 전환 버튼 시 반대로",
+    "hide_descent": "마사지 종료 후 롤러가 아래(−Y)로 내려가 목 접촉면에서 멀어짐. 이동량은 컷어웨이에서 확실히 보이게 placeholder 40mm",
+    "heat_pulse": "온열 레이어 emissiveIntensity 0.4↔1.0, 주기 약 2초"
+  },
+  "timeline": [
+    {
+      "t": [
+        0,
+        4
+      ],
+      "shot": "exterior_turntable",
+      "archetype": "A1",
+      "desc": "흰 배경 하이키, 베개 전체 느린 오빗, 딤플 질감과 조작부"
+    },
+    {
+      "t": [
+        4,
+        6
+      ],
+      "shot": "cutaway_open",
+      "archetype": "A4",
+      "desc": "검은 배경으로 전환, 마사지부에 날카로운 직사각형 불리언 창이 열림"
+    },
+    {
+      "t": [
+        6,
+        11
+      ],
+      "shot": "rollers_knead",
+      "archetype": "A4",
+      "desc": "고정 아이소메트릭 클로즈업. 금속 축 위 주황 덤벨 롤러가 안쪽으로 회전·주무름"
+    },
+    {
+      "t": [
+        11,
+        16
+      ],
+      "shot": "cervical_dot_matrix",
+      "archetype": "A2",
+      "desc": "도트 매트릭스 머리·목 + 유리 경추, 노란 추간판, 주황 척수. 롤러가 경추 아래 목 커브를 지지"
+    },
+    {
+      "t": [
+        16,
+        19
+      ],
+      "shot": "hidden_descent",
+      "archetype": "A4",
+      "desc": "마사지 종료, 롤러가 아래로 내려가 숨음. 콜아웃 '히든 안마볼'"
+    },
+    {
+      "t": [
+        19,
+        22
+      ],
+      "shot": "heat_layer",
+      "archetype": "A4",
+      "desc": "온열 레이어가 위로 떠서 분리되고 주황으로 발광, 다시 제자리"
+    },
+    {
+      "t": [
+        22,
+        24
+      ],
+      "shot": "hero_return",
+      "archetype": "A1",
+      "desc": "흰 배경 히어로로 복귀"
+    }
+  ],
+  "camera": {
+    "presets": {
+      "exterior_turntable": {
+        "background": "#FFFFFF",
+        "azimuth_deg": [
+          20,
+          60
+        ],
+        "elevation_deg": 20
+      },
+      "cutaway_iso": {
+        "background": "#000000",
+        "azimuth_deg": 35,
+        "elevation_deg": 30,
+        "note": "고정"
+      },
+      "cervical_close": {
+        "background": "#12161F",
+        "side_closeup": true
+      }
+    }
+  },
+  "lighting": {
+    "A1": "밝은 확산 스튜디오, 부드러운 그림자",
+    "A4": "검은 배경, 폼은 밝게, 롤러·금속 축에 림 라이트",
+    "A2": "어두운 차콜, 목·어깨 골드 앰버 림"
+  },
+  "callouts": [
+    {
+      "id": "c_hidden",
+      "anchor_part": "roller_left",
+      "text_ko": "히든 안마볼",
+      "show": [
+        6,
+        11
+      ]
+    },
+    {
+      "id": "c_cervical",
+      "anchor_part": "cervical_spine",
+      "text_ko": "경추 지지",
+      "show": [
+        11,
+        16
+      ]
+    },
+    {
+      "id": "c_descent",
+      "anchor_part": "roller_right",
+      "text_ko": "마사지 후 하강",
+      "show": [
+        16,
+        19
+      ]
+    },
+    {
+      "id": "c_heat",
+      "anchor_part": "heat_layer",
+      "text_ko": "온열 케어",
+      "show": [
+        19,
+        22
+      ]
+    }
+  ],
+  "qc_stills": [
+    "exterior_turntable",
+    "cutaway_open",
+    "rollers_knead",
+    "cervical_dot_matrix",
+    "hidden_descent",
+    "heat_layer"
+  ],
+  "negative_rules": [
+    "불리언 창 가장자리를 흐리거나 둥글게 뭉개지 말 것 — 참고 영상은 날카로운 직사각형",
+    "롤러를 구슬 하나로 단순화하지 말 것 — 덤벨형 + 돌기",
+    "도트 매트릭스 인체를 불투명 피부로 만들지 말 것",
+    "상세페이지에 없는 효능 문구를 넣지 말 것"
+  ]
+}
