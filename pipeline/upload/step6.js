@@ -1,0 +1,12 @@
+const t = await openTab('https://studio.youtube.com/video/uslvuy8XWVY/edit');
+await sleep(8000);
+await t.getByRole('button', {name: '동영상 공개 상태 수정'}).click();
+await sleep(3000);
+await t.locator('tp-yt-paper-radio-button[name=PUBLIC]').click();
+await sleep(1000);
+await t.getByRole('button', {name: '완료'}).click();
+await sleep(2000);
+await t.getByRole('button', {name: '저장', exact: true}).first().click();
+await sleep(8000);
+console.log(await t.evaluate(() => document.body.innerText.match(/공개 상태[\s\S]{0,60}/g)));
+console.log(await t.evaluate(() => document.body.innerText.includes('모든 변경사항이 저장되었습니다')));

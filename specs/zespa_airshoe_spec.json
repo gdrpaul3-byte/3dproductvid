@@ -162,9 +162,9 @@
     },
     {
       "id": "heat_achilles",
-      "name": "아킬레스·종아리 아래 온열 노드",
-      "material": "heat_node_red_orange",
-      "note": "참고 영상 2에서 맥동하는 적색/주황 노드 위치. 상세페이지 온열 표기는 '발바닥 집중 온열'이므로 위치는 영상 기준"
+      "name": "아킬레스 인근의 보조광",
+      "material": "indirect_glow",
+      "note": "연출용 간접광만 사용. 발목 온열 부품 없음"
     },
     {
       "id": "leg",
@@ -207,7 +207,7 @@
         1.6
       ],
       "opacity": 0.6,
-      "note": "반투명 볼류메트릭"
+      "note": "면과 테두리별 투명도, 프레넬 및 화면 공간 블룸. 종아리 셀 중앙부 두께 약 49% 증가"
     },
     "heat_node_red_orange": {
       "baseColor": "#FF3B1F",
@@ -218,17 +218,31 @@
       ]
     },
     "leg_in_ghost": {
-      "baseColor": "#C9A58F",
-      "opacity": 0.5
+      "note": "저대비 푸른 프레넬 윤곽. 온열 시 감광"
+    },
+    "indirect_glow": {
+      "baseColor": "#ff591b",
+      "geometry": false
     }
   },
   "kinematics": {
-    "inflate": "에어셀 부피를 scale로 팽창·수축. 순차: 발등·발바닥 → 종아리 하부·아킬레스 → 종아리 상부 → 전체 이완",
+    "inflate": "외측을 고정한 다중 챔버 폐곡면 에어셀. 내측 두께와 팽창 면적 비균일 모프. 발등·발바닥 → 종아리 하부·아킬레스 → 종아리 상부 → 이완",
     "mode_foot_focus": "발등·발바닥·아킬레스 에어셀 위주 반복",
     "mode_calf_focus": "종아리 상·하부 에어셀 위주 반복",
     "mode_full_cycle": "발 → 종아리 순차 사이클",
-    "heat_pulse": "온열 노드 emissiveIntensity 맥동, 단계가 오를수록 강도 증가(45→50→55°C)",
-    "turntable": "A1에서 360° 회전, 등속 또는 느린 ease"
+    "heat_pulse": "발바닥 열 분포와 확산 반경을 단계별로 표시. 아킬레스는 낮은 강도의 간접광만 표현",
+    "turntable": "A1에서 360° 회전, 등속 또는 느린 ease",
+    "mode_frames": 55,
+    "pump_badge_s": [
+      5.47,
+      7
+    ],
+    "pressure_steps_s": [
+      5.59,
+      6.06,
+      6.55
+    ],
+    "pressure_demo": "발등과 발바닥에 세 단계 상대 팽창을 예시. 펌프 용량 문구와 3칸 표시. 실제 압력 수치나 모드별 강도를 의미하지 않음"
   },
   "timeline": [
     {
@@ -238,34 +252,34 @@
       ],
       "shot": "exterior_turntable_360",
       "archetype": "A1",
-      "desc": "흰 배경 하이키, 베이지 부츠 한 짝(또는 한 세트) 360° 턴테이블, 니트 질감·태그·조작부"
+      "desc": "듀얼 베이지 1세트 동시 360° 턴테이블"
     },
     {
       "t": [
         5,
-        7
+        6.5
       ],
       "shot": "ghost_transition",
       "archetype": "A3",
-      "desc": "배경이 흰색에서 검정으로, 외피가 어두운 유리 고스트 셸로 전환"
+      "desc": "스캔으로 한 짝의 내부를 드러내고, 5L 에어펌프·공기압 3단계 소개"
     },
     {
       "t": [
-        7,
-        14
+        6.5,
+        11.5
       ],
       "shot": "airbags_sequential",
       "archetype": "A3",
-      "desc": "네온 블루 에어백 5개가 순차 팽창·수축. 부위 라벨"
+      "desc": "발→종아리 추적, 내측 팽창 후 전체 이완"
     },
     {
       "t": [
-        14,
+        11.5,
         17
       ],
       "shot": "modes",
       "archetype": "A3",
-      "desc": "발 전체 특화 → 종아리 특화 → 전체 사이클 패턴을 짧게 비교"
+      "desc": "모드당 55프레임. 좌상단 고정 모드명, 부위별 카메라"
     },
     {
       "t": [
@@ -274,7 +288,7 @@
       ],
       "shot": "heat_nodes",
       "archetype": "A3",
-      "desc": "발바닥 온열과 아킬레스·종아리 아래 온열 노드가 적색/주황으로 맥동, 45/50/55°C 표기"
+      "desc": "발바닥 면상 온열 45·50·55°C 확산, 아킬레스 쪽은 간접광만"
     },
     {
       "t": [
@@ -283,27 +297,63 @@
       ],
       "shot": "hero_return",
       "archetype": "A1",
-      "desc": "외피 복원, 흰 배경 히어로"
+      "desc": "스캔 와이프 후 듀얼 1세트 풀백"
     }
   ],
   "camera": {
     "presets": {
       "turntable": {
         "background": "#FFFFFF",
-        "elevation_deg": 10,
-        "azimuth_deg": [
+        "elevation_deg": 13,
+        "azimuth_deg": 54,
+        "rotation_y_deg": [
           0,
-          360
-        ]
+          -360
+        ],
+        "pair": true
       },
       "xray_three_quarter": {
         "background": "#000000",
-        "azimuth_deg": 30,
-        "elevation_deg": 12
+        "azimuth_deg": [
+          54,
+          74
+        ],
+        "elevation_deg": [
+          13,
+          20,
+          5,
+          11
+        ],
+        "track_y_mm": [
+          106,
+          320
+        ]
       },
       "sole_close": {
         "background": "#000000",
-        "low_angle": true
+        "low_angle": false,
+        "azimuth_deg": [
+          78,
+          57
+        ],
+        "elevation_deg": [
+          18,
+          38
+        ]
+      },
+      "mode_views": {
+        "foot": [
+          69,
+          53
+        ],
+        "calf": [
+          47,
+          69
+        ],
+        "full": [
+          55,
+          78
+        ]
       }
     }
   },
@@ -317,8 +367,8 @@
       "anchor_part": "cell_calf_upper",
       "text_ko": "종아리 상부 에어셀",
       "show": [
-        7,
-        11
+        9.6,
+        10.92
       ]
     },
     {
@@ -326,8 +376,17 @@
       "anchor_part": "cell_calf_lower",
       "text_ko": "종아리 하부 에어셀",
       "show": [
-        8,
-        12
+        8.15,
+        9.52
+      ]
+    },
+    {
+      "id": "c_instep",
+      "anchor_part": "cell_instep",
+      "text_ko": "발등 에어셀",
+      "show": [
+        7,
+        8.14
       ]
     },
     {
@@ -335,8 +394,8 @@
       "anchor_part": "cell_sole",
       "text_ko": "발바닥 에어셀",
       "show": [
-        9,
-        13
+        7,
+        8.14
       ]
     },
     {
@@ -344,8 +403,8 @@
       "anchor_part": "cell_achilles",
       "text_ko": "아킬레스건 에어셀",
       "show": [
-        10,
-        14
+        8.15,
+        9.38
       ]
     },
     {
@@ -353,8 +412,8 @@
       "anchor_part": "heat_sole",
       "text_ko": "발바닥 온열 45–55°C",
       "show": [
-        17,
-        21
+        17.47,
+        20.81
       ]
     }
   ],
@@ -376,5 +435,67 @@
     "고스트 셸이 에어백을 가릴 만큼 불투명하지 않게",
     "조작부 아이콘 4개 배치를 임의로 바꾸지 말 것",
     "상세페이지에 없는 효능 문구를 넣지 말 것"
+  ],
+  "qc_times_s": [
+    0.23,
+    5.26,
+    8.9,
+    14.18,
+    20.16,
+    23.45
+  ],
+  "qc_detail_times_s": [
+    [
+      0,
+      1.8,
+      2,
+      3.5,
+      4,
+      5.7,
+      6.28,
+      7.21,
+      8.45,
+      9.97,
+      11.2,
+      11.42
+    ],
+    [
+      12.56,
+      13.5,
+      14.94,
+      15.44,
+      16.49,
+      16.97,
+      17.58,
+      18.78,
+      20.72,
+      21.24,
+      21.5,
+      23.96
+    ],
+    [
+      5.42,
+      6.8,
+      8.1,
+      9.15,
+      9.31,
+      9.43,
+      13.37,
+      17,
+      17.46,
+      20.82,
+      21.08,
+      22.6
+    ]
+  ],
+  "scan_wipes_s": [
+    [
+      5,
+      5.5
+    ],
+    [
+      21,
+      21.5
+    ]
   ]
 }

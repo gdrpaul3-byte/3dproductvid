@@ -149,7 +149,7 @@
     "white_dimpled_memory_foam": {
       "baseColor": "#F4F3EF",
       "roughness": 0.85,
-      "note": "표면 작은 딤플 노멀맵, 밝은 흰색"
+      "note": "트라이플래너 딤플 노멀과 직물 sheen, 다공성 단면"
     },
     "white_cotton_cover": {
       "baseColor": "#F7F7F5",
@@ -196,9 +196,27 @@
     }
   },
   "kinematics": {
-    "spin": "좌우 롤러가 안쪽으로 마주 보며 회전(참고 영상 4). 방향 전환 버튼 시 반대로",
+    "spin": "좌우 반대 축으로 회전. 8.5초에 정지 후 역회전, 16초에 정지.",
     "hide_descent": "마사지 종료 후 롤러가 아래(−Y)로 내려가 목 접촉면에서 멀어짐. 이동량은 컷어웨이에서 확실히 보이게 placeholder 40mm",
-    "heat_pulse": "온열 레이어 emissiveIntensity 0.4↔1.0, 주기 약 2초"
+    "heat_pulse": "면상 패드의 주황 열 확산 범위와 발광을 시간에 따라 조절",
+    "estimated_mm": {
+      "axis_x": [
+        -36,
+        36
+      ],
+      "axis_y": 74,
+      "axis_z": 104,
+      "hide_descent": 40,
+      "window_half_width": 110,
+      "window_back_z": 27
+    },
+    "support": "하부 다단 실린더와 매트 블랙 구동부는 기구 설명용 추정",
+    "mesh_layer_mm": 4,
+    "profile_cut_s": [
+      2.06,
+      4
+    ],
+    "profile_note": "에어 메시 두께는 시각화용 추정. 7 cm 및 10 cm는 제품 사양"
   },
   "timeline": [
     {
@@ -208,7 +226,7 @@
       ],
       "shot": "exterior_turntable",
       "archetype": "A1",
-      "desc": "흰 배경 하이키, 베개 전체 느린 오빗, 딤플 질감과 조작부"
+      "desc": "외관 오빗 → 중심 종단면으로 7 cm / 10 cm 비교"
     },
     {
       "t": [
@@ -217,7 +235,7 @@
       ],
       "shot": "cutaway_open",
       "archetype": "A4",
-      "desc": "검은 배경으로 전환, 마사지부에 날카로운 직사각형 불리언 창이 열림"
+      "desc": "스캔 와이프 후 앞에서 뒤로 스텐실 절개. 검정 구동 하우징 노출"
     },
     {
       "t": [
@@ -226,7 +244,7 @@
       ],
       "shot": "rollers_knead",
       "archetype": "A4",
-      "desc": "고정 아이소메트릭 클로즈업. 금속 축 위 주황 덤벨 롤러가 안쪽으로 회전·주무름"
+      "desc": "점진적 접근, 회복 모드 감속 및 역회전, 돌기 매크로"
     },
     {
       "t": [
@@ -235,7 +253,7 @@
       ],
       "shot": "cervical_dot_matrix",
       "archetype": "A2",
-      "desc": "도트 매트릭스 머리·목 + 유리 경추, 노란 추간판, 주황 척수. 롤러가 경추 아래 목 커브를 지지"
+      "desc": "고스트 베개, 경추 전만과 도트 인체, 목 접촉점 레티클"
     },
     {
       "t": [
@@ -244,7 +262,7 @@
       ],
       "shot": "hidden_descent",
       "archetype": "A4",
-      "desc": "마사지 종료, 롤러가 아래로 내려가 숨음. 콜아웃 '히든 안마볼'"
+      "desc": "롤러와 하부 다단 지지대가 함께 하강. 절개창 복원"
     },
     {
       "t": [
@@ -253,7 +271,7 @@
       ],
       "shot": "heat_layer",
       "archetype": "A4",
-      "desc": "온열 레이어가 위로 떠서 분리되고 주황으로 발광, 다시 제자리"
+      "desc": "외피를 투시한 뒤 면상 패드 120 mm 상승 후 복귀"
     },
     {
       "t": [
@@ -262,28 +280,56 @@
       ],
       "shot": "hero_return",
       "archetype": "A1",
-      "desc": "흰 배경 히어로로 복귀"
+      "desc": "스캔을 거쳐 높은 반대 방향의 외관으로 복귀"
     }
   ],
   "camera": {
     "presets": {
       "exterior_turntable": {
-        "background": "#FFFFFF",
         "azimuth_deg": [
-          20,
-          60
+          14,
+          38
         ],
-        "elevation_deg": 20
+        "elevation_deg": [
+          19,
+          29
+        ],
+        "background": "#FFFFFF"
       },
       "cutaway_iso": {
+        "azimuth_deg": [
+          32,
+          23
+        ],
+        "elevation_deg": [
+          34,
+          39
+        ],
         "background": "#000000",
-        "azimuth_deg": 35,
-        "elevation_deg": 30,
-        "note": "고정"
+        "push_in": 0.07,
+        "macro_s": [
+          8.97,
+          11
+        ]
       },
       "cervical_close": {
+        "azimuth_deg": [
+          -70,
+          -90
+        ],
         "background": "#12161F",
         "side_closeup": true
+      },
+      "profile": {
+        "azimuth_deg": [
+          -86,
+          -76
+        ],
+        "section_x_mm": 0,
+        "neck_curve_heights_mm": [
+          70,
+          100
+        ]
       }
     }
   },
@@ -299,16 +345,16 @@
       "text_ko": "히든 안마볼",
       "show": [
         6,
-        11
+        10.88
       ]
     },
     {
       "id": "c_cervical",
-      "anchor_part": "cervical_spine",
+      "anchor_part": "roller_left",
       "text_ko": "경추 지지",
       "show": [
-        11,
-        16
+        11.2,
+        15.9
       ]
     },
     {
@@ -316,8 +362,8 @@
       "anchor_part": "roller_right",
       "text_ko": "마사지 후 하강",
       "show": [
-        16,
-        19
+        16.2,
+        18.52
       ]
     },
     {
@@ -325,8 +371,8 @@
       "anchor_part": "heat_layer",
       "text_ko": "온열 케어",
       "show": [
-        19,
-        22
+        19.58,
+        21.35
       ]
     }
   ],
@@ -343,5 +389,67 @@
     "롤러를 구슬 하나로 단순화하지 말 것 — 덤벨형 + 돌기",
     "도트 매트릭스 인체를 불투명 피부로 만들지 말 것",
     "상세페이지에 없는 효능 문구를 넣지 말 것"
+  ],
+  "qc_times_s": [
+    1.16,
+    5.62,
+    7.42,
+    13.47,
+    18.23,
+    20.47
+  ],
+  "qc_detail_times_s": [
+    [
+      0,
+      2.22,
+      3.48,
+      4.18,
+      4.5,
+      4.98,
+      5.2,
+      8.16,
+      8.5,
+      8.8,
+      9.5,
+      10.82
+    ],
+    [
+      11.4,
+      15.65,
+      16.12,
+      17.4,
+      18.82,
+      19.1,
+      19.35,
+      19.66,
+      21.3,
+      21.64,
+      22.2,
+      23.94
+    ],
+    [
+      4.65,
+      5.45,
+      5.48,
+      8.97,
+      11.05,
+      14.6,
+      15.96,
+      18.51,
+      18.7,
+      19.46,
+      21.45,
+      22.03
+    ]
+  ],
+  "scan_wipes_s": [
+    [
+      4,
+      4.47
+    ],
+    [
+      21.96,
+      22.46
+    ]
   ]
 }

@@ -2,3 +2,15 @@ node_modules/
 frames/
 *.tmp
 qc_tmp/
+node_modules/
+out/
+refs/
+# local-only: caches, backups, logs
+**/cache/
+*.pyc
+__pycache__/
+*.log
+*.npz
+*.npy
+blender/body_v*/
+blender/chair_r*/

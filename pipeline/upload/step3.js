@@ -1,0 +1,17 @@
+const t = await openTab('https://studio.youtube.com/video/uslvuy8XWVY/edit');
+await sleep(8000);
+const title = t.getByRole('textbox', {name: /제목 추가/});
+await title.click(); await t.keyboard.press('Meta+A'); await t.keyboard.press('Backspace');
+await t.keyboard.type('안마의자 4구 롤러 메커니즘 3D 미리보기 (작업용 v2)');
+const desc = t.getByRole('textbox', {name: /설명해 주세요/});
+await desc.click();
+await t.keyboard.type('작업 중 미리보기입니다. 무음, 960x540.');
+await t.keyboard.press('Enter'); await t.keyboard.press('Enter');
+await t.keyboard.type('인체 장면은 이해를 돕기 위한 연출 이미지입니다.');
+await t.keyboard.press('Enter'); await t.keyboard.press('Enter');
+await t.keyboard.type('해부 데이터: BodyParts3D, © The Database Center for Life Science licensed under CC Attribution 4.0 International');
+await t.getByRole('radio', {name: '아니요, 아동용이 아닙니다'}).click();
+await sleep(1500);
+await t.getByRole('button', {name: '검토 및 게시'}).click();
+await sleep(5000);
+console.log((await snapshot(t, {interactive:true})).tree);

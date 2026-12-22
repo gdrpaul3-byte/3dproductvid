@@ -1,0 +1,17 @@
+const t = await openTab('https://studio.youtube.com/channel/UCH4v-bWBXD1ah62KByDbAvQ/videos/upload?d=ud');
+await sleep(7000);
+const fp = pwd + '/massage_chair_roller_3d_preview_v2.mp4'; for (let k=0;k<60;k++){ try { await fs.access(fp); break; } catch(e){ await sleep(1000);} } await t.locator('input[type=file]').first().setInputFiles(fp);
+await t.waitForSelector('#title-textarea #textbox', {timeout: 60000});
+await sleep(3000);
+const title = t.locator('#title-textarea #textbox');
+await title.click(); await t.keyboard.press('Meta+A'); await t.keyboard.press('Backspace');
+await title.type('안마의자 4구 롤러 메커니즘 3D 미리보기 (작업용 v2)');
+const desc = t.locator('#description-textarea #textbox');
+await desc.click();
+await desc.type('작업 중 미리보기입니다. 무음, 960x540.\n\n인체 장면은 이해를 돕기 위한 연출 이미지입니다.\n\n해부 데이터: BodyParts3D, © The Database Center for Life Science licensed under CC Attribution 4.0 International');
+await t.locator('tp-yt-paper-radio-button[name=VIDEO_MADE_FOR_KIDS_NOT_MFK]').click();
+await sleep(1500);
+console.log('URL', t.url());
+const link = await t.evaluate(() => [...document.querySelectorAll('a')].map(a=>a.href).find(h=>/youtu\.be\/|watch\?v=|shorts\//.test(h)) || '');
+console.log('LINK', link);
+console.log((await snapshot(t, {interactive:true})).tree);

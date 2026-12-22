@@ -1,0 +1,2 @@
+작업이 13:39에 세션 종료로 중단됐다(당시 디스크 여유 3.7GB였고 지금은 35GB). 직전 지시(6차: 90~369 삼각대 고정, 샷 안 화각 고정과 단조 이동, 정지 물체의 디노이즈·반사 헤엄 제거, 롤러 궤적 잔떨림 정리, 콜아웃 재부착)를 남은 단계부터 이어서 끝내라. out/massage_chair/.film, .film3, .film4, .film5 는 지난 차수 임시 렌더 캐시라 필요 없으면 지워도 된다. 산출물: out/massage_chair/preview_r6.mp4, preview_r6_clean.mp4, preview_r6_xt.jpg, REPORT.md 6차 섹션. blender/body 수정 금지, 1080p 전체 렌더와 git 금지. 끝에 한국어로 짧게 보고.
+주의: 13:41에 이 Mac(메모리 16GB)이 메모리·스왑 부족으로 watchdog 패닉 재시작됐다. Blender 는 -t 4 이하, 한 번에 Blender 프로세스 하나만, 큰 프레임 배열을 메모리에 한꺼번에 올리지 말고 스트리밍으로 처리하라.

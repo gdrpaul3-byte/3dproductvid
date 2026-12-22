@@ -1,0 +1,201 @@
+{
+  "fps": 30,
+  "source": [
+    {
+      "reel": "lid",
+      "file": "preview_r7.mp4",
+      "source": [
+        0,
+        27
+      ],
+      "edit": [
+        0,
+        27
+      ]
+    },
+    {
+      "reel": "reveal",
+      "file": "preview_r7.mp4",
+      "source": [
+        27,
+        90
+      ],
+      "edit": [
+        27,
+        90
+      ]
+    },
+    {
+      "reel": "lift",
+      "file": "preview_r7.mp4",
+      "source": [
+        90,
+        189
+      ],
+      "edit": [
+        90,
+        189
+      ]
+    },
+    {
+      "reel": "knead",
+      "file": "preview_r7.mp4",
+      "source": [
+        189,
+        369
+      ],
+      "edit": [
+        189,
+        369
+      ]
+    },
+    {
+      "reel": "depth",
+      "file": "preview_r7.mp4",
+      "source": [
+        369,
+        531
+      ],
+      "edit": [
+        369,
+        531
+      ]
+    },
+    {
+      "reel": "spin",
+      "file": "preview_r7.mp4",
+      "source": [
+        531,
+        651
+      ],
+      "edit": [
+        531,
+        651
+      ]
+    },
+    {
+      "reel": "wide",
+      "file": "preview_r7.mp4",
+      "source": [
+        651,
+        810
+      ],
+      "edit": [
+        651,
+        810
+      ]
+    },
+    {
+      "reel": "close",
+      "file": "preview_r7.mp4",
+      "source": [
+        810,
+        900
+      ],
+      "edit": [
+        810,
+        900
+      ]
+    }
+  ],
+  "clean": [
+    {
+      "reel": "lid",
+      "file": "preview_r7_clean.mp4",
+      "source": [
+        0,
+        27
+      ],
+      "edit": [
+        0,
+        27
+      ]
+    },
+    {
+      "reel": "reveal",
+      "file": "preview_r7_clean.mp4",
+      "source": [
+        27,
+        90
+      ],
+      "edit": [
+        27,
+        90
+      ]
+    },
+    {
+      "reel": "lift",
+      "file": "preview_r7_clean.mp4",
+      "source": [
+        90,
+        189
+      ],
+      "edit": [
+        90,
+        189
+      ]
+    },
+    {
+      "reel": "knead",
+      "file": "preview_r7_clean.mp4",
+      "source": [
+        189,
+        369
+      ],
+      "edit": [
+        189,
+        369
+      ]
+    },
+    {
+      "reel": "depth",
+      "file": "preview_r7_clean.mp4",
+      "source": [
+        369,
+        531
+      ],
+      "edit": [
+        369,
+        531
+      ]
+    },
+    {
+      "reel": "spin",
+      "file": "preview_r7_clean.mp4",
+      "source": [
+        531,
+        651
+      ],
+      "edit": [
+        531,
+        651
+      ]
+    },
+    {
+      "reel": "wide",
+      "file": "preview_r7_clean.mp4",
+      "source": [
+        651,
+        810
+      ],
+      "edit": [
+        651,
+        810
+      ]
+    },
+    {
+      "reel": "close",
+      "file": "preview_r7_clean.mp4",
+      "source": [
+        810,
+        900
+      ],
+      "edit": [
+        810,
+        900
+      ]
+    }
+  ],
+  "insert_after": "depth",
+  "insert_at": 531
+}

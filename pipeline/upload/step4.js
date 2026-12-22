@@ -1,0 +1,15 @@
+const t = await openTab('https://studio.youtube.com/video/uslvuy8XWVY/edit');
+await sleep(8000);
+await t.getByRole('button', {name: '검토 및 게시'}).click();
+await sleep(4000);
+await t.getByRole('tab', {name: '공개 상태'}).click();
+await sleep(3000);
+await t.locator('tp-yt-paper-radio-button[name=UNLISTED]').click();
+await sleep(1500);
+console.log((await snapshot(t, {interactive:true})).tree);
+const btn = t.locator('#done-button');
+console.log('done-button', await btn.count(), await btn.innerText().catch(()=>''));
+await btn.click();
+await sleep(8000);
+console.log('AFTER');
+console.log((await snapshot(t, {interactive:true})).tree);

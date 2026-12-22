@@ -1,0 +1,10 @@
+const t = await openTab('https://studio.youtube.com/video/u1CWml_QLv0/edit');
+await sleep(8000);
+const title = t.getByRole('textbox', {name: /제목 추가/});
+await title.click(); await t.keyboard.press('Meta+A'); await t.keyboard.press('Backspace');
+await t.keyboard.type('안마의자 4구 롤러 마사지 3D 영상 (시안 v6)');
+await sleep(1000);
+await t.getByRole('button', {name: '저장', exact: true}).first().click();
+await sleep(7000);
+const x = await t.evaluate(() => { const b=document.body.innerText; const i=b.indexOf('공개 상태'); return b.slice(i,i+40); });
+console.log(x); console.log(await t.evaluate(() => document.body.innerText.includes('모든 변경사항이 저장되었습니다')));

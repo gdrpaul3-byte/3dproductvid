@@ -1,0 +1,15 @@
+{
+  "name": "zespa-studio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "qc": "node render.mjs qc",
+    "video": "node render.mjs video",
+    "verify": "node render.mjs verify"
+  },
+  "dependencies": {
+    "puppeteer-core": "24.31.0",
+    "three": "0.181.2",
+    "@ffprobe-installer/ffprobe": "2.1.2"
+  }
+}
