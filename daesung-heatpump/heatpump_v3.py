@@ -1,0 +1,1122 @@
+"""Winter / air to water. Blender 5.3, no linked libraries.
+Blender -b --factory-startup -t 3 -P heatpump_v3.py -- --help
+The locked camera lets Cycles radiance passes be reused without temporal denoising.
+"""
+import sys, math, bpy, argparse, random, time
+from pathlib import Path
+from mathutils import Vector
+from bpy_extras.object_utils import world_to_camera_view
+import numpy as np
+from math import sin, cos, pi, sqrt, exp, atan2, radians, tau
+
+p=argparse.ArgumentParser()
+p.add_argument('action',choices=['plates','preview','finish','measure'])
+p.add_argument('--height',type=float,default=3.65)
+p.add_argument('--pct',type=int,default=100)
+p.add_argument('--samples',type=int,default=56)
+p.add_argument('--out')
+p.add_argument('--passes',nargs='+')
+p.add_argument('--cache',default='master')
+p.add_argument('--frames',nargs='+',type=int,default=[13,37,54,68,83,99,116,140])
+args=p.parse_args(sys.argv[sys.argv.index('--')+1:])
+ROOT=Path(__file__).resolve().parent.parent
+WORK=ROOT/'out'/'daesung-heatpump'
+CACHE=WORK/'work_v3'/args.cache
+QC=WORK/'qc_v3'
+for d in (CACHE,QC): d.mkdir(exist_ok=True,parents=True)
+# House envelope and finishes in metres. Origin is the left front outside face.
+HOUSE_W, HOUSE_D, WALL_H=5.4,4.65,2.80
+RIDGE_RISE, EAVE, ROOF_COLOR=1.16,.37,'263543'
+HOUSE_X, FLOOR, WALL=-.63,.43,.19
+L=HOUSE_X; R=L+HOUSE_W; C=(L+R)/2; D=HOUSE_D; TOP=FLOOR+WALL_H
+UX,UY,UZ=-2.69,.25,.825
+UNIT_W,UNIT_D,UNIT_H,TURN=1.96,.70,1.12,.235
+CAM_Z=args.height
+FPS=24
+W,H=1920*args.pct//100,1080*args.pct//100
+t0=time.monotonic()
+def log(*a): print('HP',round(time.monotonic()-t0,2),*a,flush=True)
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc=bpy.context.scene
+sc.render.engine='CYCLES'
+sc.render.threads_mode='FIXED';sc.render.threads=3
+sc.render.resolution_x=W;sc.render.resolution_y=H;sc.render.resolution_percentage=100
+sc.render.fps=FPS;sc.frame_end=144
+sc.view_settings.view_transform='AgX';sc.view_settings.look='AgX - Medium High Contrast'
+cy=sc.cycles
+cy.max_bounces=5;cy.diffuse_bounces=2;cy.glossy_bounces=2;cy.transmission_bounces=4;cy.transparent_max_bounces=40
+cy.use_denoising=True;cy.denoiser='OPENIMAGEDENOISE';cy.denoising_input_passes='RGB_ALBEDO_NORMAL'
+cy.use_adaptive_sampling=True;cy.adaptive_threshold=.031;cy.adaptive_min_samples=8
+cy.samples=args.samples;cy.sample_clamp_indirect=4;cy.caustics_reflective=False;cy.caustics_refractive=False
+sc.render.use_persistent_data=True
+def engine():
+    dev=bpy.context.preferences.addons['cycles'].preferences
+    dev.compute_device_type='METAL';dev.refresh_devices()
+    for d in dev.devices: d.use=(d.type=='METAL')
+    assert any(d.use for d in dev.devices),'Apple Metal not accessible'
+    cy.device='GPU';log('Metal',[(d.name,d.use) for d in dev.devices])
+def obj(n,data,loc=(0,0,0),rot=(0,0,0),m=None):
+    o=bpy.data.objects.new(n,data);sc.collection.objects.link(o);o.location=loc;o.rotation_euler=rot
+    if m: data.materials.append(m)
+    return o
+cam=obj('Fixed 48 mm',bpy.data.cameras.new('Lens'),(-1.75,-15,CAM_Z))
+sc.camera=cam
+cam.rotation_euler=(Vector((-.10,0,1.91))-cam.location).to_track_quat('-Z','Y').to_euler()
+cam.data.lens=48;cam.data.dof.use_dof=True;cam.data.dof.focus_distance=15.95;cam.data.dof.aperture_fstop=4.5
+cam.data.clip_end=190
+bpy.context.view_layer.update()
+def px(v):
+    a=world_to_camera_view(sc,cam,Vector(v))
+    return np.array((W*a.x,H*(1-a.y)),dtype='f')
+def rgb(h):
+    if not isinstance(h,str):return h
+    a=[int(h[i:i+2],16)/255 for i in (0,2,4)]
+    return tuple(c/12.92 if c<.04045 else ((c+.055)/1.055)**2.4 for c in a)+(1.,)
+def node(m,name,**kw):
+    n=m.node_tree.nodes.new('ShaderNode'+name)
+    for k,v in kw.items(): setattr(n,k,v)
+    return n
+def link(m,a,b):m.node_tree.links.new(a,b)
+def bs(m):return m.node_tree.nodes['Principled BSDF']
+def surface(m,out):link(m,out,m.node_tree.nodes['Material Output'].inputs[0])
+def finish(m,em,strength):
+    q=bs(m).inputs;q['Emission Color'].default_value=rgb(em);q['Emission Strength'].default_value=strength
+    return q['Emission Strength']
+def mat(n,c,r=.5,metal=0,em=None,power=0):
+    m=bpy.data.materials.new(n);m.use_nodes=True
+    q=bs(m).inputs;q[0].default_value=rgb(c);q['Metallic'].default_value=metal;q['Roughness'].default_value=r
+    if em:finish(m,em,power)
+    return m
+def ramp(m,s,a,b,x=.22,y=.78):
+    q=node(m,'ValToRGB');l,r=q.color_ramp.elements;l.position=x;r.position=y
+    l.color=rgb(a);r.color=rgb(b);link(m,s,q.inputs[0]);return q.outputs[0]
+def noise(m,v,scale,detail=4):
+    n=node(m,'TexNoise');link(m,v,n.inputs['Vector']);n.inputs['Scale'].default_value=scale;n.inputs['Detail'].default_value=detail
+    n.inputs['Roughness'].default_value=.64
+    return n.outputs[0]
+def bump(m,h,strength,dist):
+    b=node(m,'Bump');b.inputs['Strength'].default_value=strength;b.inputs['Distance'].default_value=dist
+    link(m,h,b.inputs['Height']);link(m,b.outputs[0],bs(m).inputs['Normal']);return b
+def pbr(n,c,d,r=.65,scale=6,micro=140,amount=.16,dist=.005,metal=0,grain=None,ao=False):
+    m=mat(n,c,r,metal);v=node(m,'TexCoord').outputs['Object']
+    if grain:
+        q=node(m,'VectorMath',operation='MULTIPLY');q.inputs[1].default_value=grain;link(m,v,q.inputs[0]);v=q.outputs[0]
+    h=noise(m,v,scale,5);col=ramp(m,h,c,d,.25,.75)
+    if ao:
+        a=node(m,'AmbientOcclusion');a.inputs['Distance'].default_value=.4;a.samples=4
+        mul=node(m,'MixRGB',blend_type='MULTIPLY');mul.inputs[0].default_value=.35
+        link(m,col,mul.inputs[1]);link(m,a.outputs[0],mul.inputs[2]);col=mul.outputs[0]
+    link(m,col,bs(m).inputs[0])
+    link(m,ramp(m,h,(r*.76,)*3+(1,),(min(.98,r*1.18),)*3+(1,)),bs(m).inputs['Roughness'])
+    if amount:bump(m,noise(m,v,micro,3),amount,dist)
+    return m
+def glass(m,minimum=.06,edge=.6,tint='badbfc',rough=.15):
+    # Fresnel reflection and diffuse-facing veil; thin sheet without shifting what's beneath.
+    tr=node(m,'BsdfTransparent');mx=node(m,'MixShader');f=node(m,'LayerWeight');f.inputs[0].default_value=.25
+    a=node(m,'Math',operation='MULTIPLY_ADD');a.inputs[1].default_value=edge-minimum;a.inputs[2].default_value=minimum
+    link(m,f.outputs['Fresnel'],a.inputs[0]);link(m,a.outputs[0],mx.inputs[0])
+    link(m,tr.outputs[0],mx.inputs[1]);link(m,bs(m).outputs[0],mx.inputs[2])
+    bs(m).inputs['IOR'].default_value=1.45;bs(m).inputs['Coat Weight'].default_value=.45
+    bs(m).inputs['Coat Roughness'].default_value=rough;bs(m).inputs['Coat Tint'].default_value=rgb(tint)
+    surface(m,mx.outputs[0]);return m
+def mesh(n,verts,faces,m,loc=(0,0,0),rot=(0,0,0),smooth=False):
+    me=bpy.data.meshes.new(n);me.from_pydata(verts,[],faces);me.update()
+    if smooth:me.polygons.foreach_set('use_smooth',np.ones(len(faces),dtype=bool))
+    return obj(n,me,loc,rot,m)
+def bevel(o,b,seg=3):
+    if b:
+        mod=o.modifiers.new('Edge radius','BEVEL');mod.width=b;mod.segments=seg;mod.harden_normals=True
+        norm=o.modifiers.new('Face normals','WEIGHTED_NORMAL');norm.keep_sharp=True
+    return o
+def box(n,c,s,m,b=.012,rot=(0,0,0),seg=3):
+    x,y,z=[v/2 for v in s]
+    v=[(i*x,j*y,k*z) for k in (-1,1) for j in (-1,1) for i in (-1,1)]
+    f=[(0,2,3,1),(4,5,7,6),(0,1,5,4),(1,3,7,5),(3,2,6,7),(2,0,4,6)]
+    return bevel(mesh(n,v,f,m,c,rot),min(b,min(s)*.47),seg)
+def post(n,a,b,r,m,r2=None,k=20,edge=.002):
+    h=(Vector(b)-Vector(a));l=h.length;a=Vector(a)
+    verts=[(rr*cos(i*tau/k),rr*sin(i*tau/k),zz) for rr,zz in [(r,-l*.5),(r2 if r2 is not None else r,l*.5)] for i in range(k)]
+    faces=[(i,(i+1)%k,(i+1)%k+k,i+k) for i in range(k)]+[tuple(range(k-1,-1,-1)),tuple(range(k,k*2))]
+    return bevel(mesh(n,verts,faces,m,a+h*.5,h.to_track_quat('Z','Y').to_euler()),edge)
+def tube(n,pts,r,m,loop=False,res=3):
+    data=bpy.data.curves.new(n,'CURVE');data.dimensions='3D'
+    spl=data.splines.new('POLY');spl.points.add(len(pts)-1)
+    for a,v in zip(spl.points,pts):a.co=(*v[:3],1);a.radius=v[3] if len(v)>3 else 1
+    spl.use_cyclic_u=loop;data.bevel_depth=r;data.bevel_resolution=res;data.use_fill_caps=True
+    return obj(n,data,m=m)
+def lathe(n,loc,profile,m,k=40):
+    pts=[(r*cos(i*tau/k),r*sin(i*tau/k),z) for r,z in profile for i in range(k)]
+    faces=[(i+j*k,(i+1)%k+j*k,(i+1)%k+(j+1)*k,i+(j+1)*k) for j in range(len(profile)-1) for i in range(k)]
+    return mesh(n,pts,faces,m,loc,smooth=True)
+def pillow(n,c,s,m,e=.38,rot=(0,0,0),k=48,j=22,jitter=0):
+    def powr(a):return math.copysign(abs(a)**e,a)
+    def v(i,t):
+        a=i*tau/k;b=(t/j-.5)*pi;u=powr(cos(b));w=1+jitter*(.4*sin(a*9+b*5)+.6*cos(a*13-b*2))
+        return (s[0]*u*powr(cos(a))*w*.5,s[1]*u*powr(sin(a))*w*.5,s[2]*powr(sin(b))*w*.5)
+    return mesh(n,[v(i,t) for t in range(j+1) for i in range(k)],[(t*k+i,t*k+(i+1)%k,(t+1)*k+(i+1)%k,(t+1)*k+i) for t in range(j) for i in range(k)],m,c,rot,True)
+def area(n,c,target,col,power,s,sy=None,kind='AREA'):
+    l=bpy.data.lights.new(n,kind);l.color=rgb(col)[:3];l.energy=power
+    if kind=='AREA':l.shape='RECTANGLE' if sy else 'DISK';l.size=s;l.size_y=sy or s
+    elif kind=='SUN':l.angle=radians(s)
+    else:l.shadow_soft_size=s
+    return obj(n,l,c,(Vector(target)-Vector(c)).to_track_quat('-Z','Y').to_euler())
+def sheet(n,nx,ny,fn,m,thick=0):
+    pts=[fn(i/nx,j/ny) for j in range(ny+1) for i in range(nx+1)]
+    faces=[(a,a+1,a+nx+2,a+nx+1) for j in range(ny) for i in range(nx) for a in [i+j*(nx+1)]]
+    o=mesh(n,pts,faces,m,smooth=True)
+    if thick:
+        a=o.modifiers.new('Thickness','SOLIDIFY');a.thickness=thick
+        bevel(o,min(.024,thick*.47))
+    return o
+def gable(y0,y1,z,rx,rise,m):
+    points=[(x,y,t) for y in (y0,y1) for x,t in [(C-rx,z),(C+rx,z),(C,z+rise)]]
+    return bevel(mesh('Sealed tympanum',points,[(0,1,2),(3,5,4),(0,3,4,1),(1,4,5,2),(2,5,3,0)],m),.01)
+def trans(x,y,z):return (UX+x*cos(TURN)-y*sin(TURN),UY+x*sin(TURN)+y*cos(TURN),UZ+z)
+# Single centerline. Lines and genuine circular bends, sampled at subpixel chord error.
+def elbow(vertices,r):
+    out=[vertices[0]]
+    for a,b,c in zip(vertices,vertices[1:],vertices[2:]):
+        a,b,c=map(Vector,(a,b,c));u=(a-b).normalized();v=(c-b).normalized()
+        rad=min(r,(a-b).length*.49,(c-b).length*.49)
+        for i in range(21):
+            t=i*pi/40
+            out.append(tuple(b+u*(rad-rad*sin(t))+v*(rad-rad*cos(t))))
+    return out+[vertices[-1]]
+# Distinct schematic circuits: blue collector (closed, no inlet stub),
+# dry transfer gap, then the serpentine water exchanger with a complete return.
+def rounded_loop(corners,r):
+    points=elbow([corners[-1],*corners,corners[0]],r)
+    return points[1:-1]
+left=[(-.865,.008,.405),(-.865,.008,-.325)]
+for i in range(1,6):
+    x=-.865+i*.177
+    left.append((x,.008,(-.325 if i%2 else .209)))
+    left.append((x,.008,((.405 if i==5 else .209) if i%2 else -.325)))
+
+COLD=[trans(*p) for p in rounded_loop(left,.084)]
+WATER=[trans(*p) for p in elbow([(.995,.018,.336),(.321,.018,.336),
+    (.321,.018,.159),(.856,.018,.159),(.856,.018,-.018),
+    (.321,.018,-.018),(.321,.018,-.195),(.995,.018,-.195)],.0885)]
+PZ=FLOOR-.094
+q=WATER[-1];start=L+.83;end=R-.735
+SUPPLY_Y=.645;BACK_Y=1.55
+ext=elbow([q,(q[0]+.36,q[1],q[2]),(q[0]+.36,q[1],PZ),(L-.182,q[1],PZ)],.109)
+feed=[(x,y+(SUPPLY_Y-q[1])*max(0,min(1,(x-q[0])/(L-.182-q[0]))),z) for x,y,z in ext]
+feed.append((start,SUPPLY_Y,PZ))
+runs=[feed[-1]];gap=.627
+for i in range(5):
+    sign=(-1)**i;x=(end if i!=4 else end-.333) if sign==1 else start;y=SUPPLY_Y+gap*i
+    runs.append((x,y,PZ))
+    for j in range(1,45):
+        t=pi*j/44;r=gap/2;runs.append((x+sign*r*sin(t),y+r*(1-cos(t)),PZ))
+# A continuous sixth lane turns back along the rear and left edge below the parquet.
+p=WATER[0]
+back=elbow([runs[-1],(L+.288,y+gap,PZ),(L+.288,BACK_Y,PZ),
+            (L-.411,BACK_Y,PZ),(L-.411,BACK_Y,p[2]),(p[0],BACK_Y,p[2])],.123)
+# The rear pipe turns toward the viewer as it rises, without crossing its own projection.
+def unwind(v):
+    x,y,z=v
+    if x>L-.113:return v
+    u=min(1.,(.38*(L-.113-x)/(L-.113-p[0])+.62*(z-PZ)/(p[2]-PZ)))
+    return x,y+(p[1]-y)*(u*u*(3-2*u)),z
+back=[unwind(v) for v in back];back[-1]=p
+LOOP=feed+runs[1:]+back[1:]
+assert WATER[-1]==LOOP[0] and LOOP[-1]==WATER[0]
+
+def finishes():
+    global snow,stucco,basalt,steel,wood,oak,soffit,plaster,bronze,glazing,coal,warm,linen,fabric,ceramic,ice
+    snow=pbr('Blue hour | granulated snow','8fa8cc','e8f3ff',.73,9,290,.29,.005)
+    co=node(snow,'TexCoord').outputs['Object']
+    v=node(snow,'TexVoronoi');v.inputs['Scale'].default_value=352;link(snow,co,v.inputs[0])
+    main=snow.node_tree.nodes['Bump'];d=node(snow,'Bump');d.inputs[0].default_value=.21;d.inputs[1].default_value=.003
+    link(snow,v.outputs[0],d.inputs['Height']);link(snow,d.outputs[0],main.inputs['Normal'])
+    bs(snow).inputs['Subsurface Weight'].default_value=.12;bs(snow).inputs['Subsurface Scale'].default_value=.018
+    stucco=pbr('Lime render','9c9e9e','e9e3d7',.8,24,132,.14,.005,ao=True)
+    plaster=pbr('Warm gypsum','c4baaa','e5dbca',.78,12,95,.09,.004,ao=True)
+    basalt=pbr('Honed basalt','202632','45494d',.61,13,160)
+    steel=pbr('Graphite standing seam',ROOF_COLOR,'535b63',.36,34,158,.06,.002,.66)
+    coal=mat('Anodized graphite','202630',.31,.61)
+    wood=pbr('Smoked ash','482712','ae7650',.45,5,33,.15,.004,grain=(8,6,.43))
+    oak=pbr('Sawn white oak','874e2d','d5a576',.4,4,24,.14,.004,grain=(.45,8,6))
+    soffit=pbr('Cedar','563426','ae805b',.52,4,25,.12,.004,grain=(.4,9,6))
+    bronze=mat('Satin brass','b58654',.32,.78)
+    glazing=glass(mat('Insulated low iron glass','96b7d2',.09,.62),.135,.98,rough=.07)
+    ice=glass(mat('Architectural section | frost','c4dff9',.15,.3,'a7d2ff',.15),.027,.88)
+    warm=mat('Cove diffuser','ebece8',.5,0,'fff4eb',.023);warm.cycles.emission_sampling='NONE'
+    linen=pbr('Ivory voile','c0b29f','f8ecd8',.8,8,220,.25,.004)
+    fabric=pbr('Oat boucle','968571','e4cfb8',.84,28,170,.46,.009)
+    bs(fabric).inputs['Sheen Weight'].default_value=.35
+    ceramic=mat('Celadon glaze','bcc2af',.19)
+def architecture():
+    box('Recessed footing',(C,D/2,.077),(HOUSE_W+.12,D+.12,.23),basalt,.022)
+    box('Cut stone plinth',(C,D/2,.217),(HOUSE_W+.22,D+.24,.105),stucco,.013)
+    for j in range(7):
+        box('Sawn slate course',(L+(j+.5)*HOUSE_W/7,-.077,.121),(HOUSE_W/7-.008,.096,.149),basalt,.006)
+    box('Insulation reveal',(C,D/2,.27),(HOUSE_W+.14,D+.16,.026),coal,.005)
+    # Exposed front edge of the transparent cross section, not an opaque wall across the inlet.
+    box('Recessed heating bed',(C,D/2,.287),(HOUSE_W,D,.016),soffit,.004)
+    floor=glass(pbr('Clear ash | X-ray finish','916442','edc299',.38,3,25,.05,.003,grain=(.38,9,10)),.102,.215)
+    for j in range(22):
+        gap=D/22;box('Parquet',(C,(j+.5)*gap,.415),(HOUSE_W,gap-.002,.03),floor,.002)
+    box('Cutaway nosing',(C,-.007,.412),(HOUSE_W+.02,.031,.019),oak,.006)
+    box('Section | fogged top',(C,-.033,.378),(HOUSE_W+.028,.014,.041),ice,.004)
+    for i in (-1,1):
+        x=C+i*(HOUSE_W/2-WALL/2)
+        box('Mineral wool',(x,D/2,(TOP+FLOOR)/2),(WALL-.024,D,WALL_H),stucco)
+        box('Section face',(x,-.027,(TOP+FLOOR)/2),(WALL,.064,WALL_H),basalt,.009)
+        for k in (-1,1):
+            box('Aluminium edging',(x+.084*k,-.066,(TOP+FLOOR)/2),(.012,.013,WALL_H),steel,.003)
+        box('Interior reveal',(x-i*WALL*.47,D/2,(TOP+FLOOR)/2),(.026,D,WALL_H),plaster)
+        box('Shadow skirting',(x-i*WALL*.59,D/2,FLOOR+.05),(.026,D,.10),soffit,.005)
+        box('Outside corner',(x+i*.098,D/2,FLOOR+WALL_H/2),(.04,D,WALL_H),stucco)
+        box('Vertical glint',(x-i*.098,-.055,FLOOR+WALL_H/2),(.01,.018,WALL_H),ice,.003)
+    # Cut plane: stone veneer, fibre insulation, vapour barrier, reveal, glass edges.
+    fibre=pbr('Mineral fibre cut','8a795e','d6c3a2',.89,48,175,.37,.008,grain=(1,1,2.3))
+    section=glass(mat('Low iron section edge','bce2f1',.18,.32,'a6e7ff',.103),.134,.87)
+    apron=glass(mat('Recessed side light','9bc0da',.14,.46,'8bb8d6',.056),.095,.64)
+    # Open a real aperture in the left jamb. The transparent sill ends below the masonry.
+    cut=.846
+    for n in ['Mineral wool','Section face','Aluminium edging','Aluminium edging.001',
+              'Interior reveal','Shadow skirting','Outside corner','Vertical glint']:
+        o=bpy.data.objects[n]
+        if n=='Shadow skirting':o.hide_render=True;continue
+        for v in o.data.vertices:
+            if v.co.z<0:v.co.z=cut-o.location.z
+    box('Section block | jacket',(L+.09,-.017,(cut+FLOOR)/2),(.184,.106,cut-FLOOR),apron,.011)
+    box('Section block | thermal break',(L+.09,.58,(cut+FLOOR)/2),(.175,1.017,cut-FLOOR),ice,.006)
+    box('Jamb grounding edge',(L+.087,-.034,cut),(.205,.163,.021),steel,.006)
+    for side in (-1,1):
+        outside=C+side*HOUSE_W/2
+        base=FLOOR if side==1 else cut+.009
+        height=TOP-base
+        for off,w,m in [(.014,.022,steel),(.075,.085,fibre),(.13,.013,coal),(.16,.035,soffit)]:
+            box('Wall buildup',(outside-side*off,-.073,base+height*.5),(w,.026,height),m,.004)
+        # Glazed returns frame the view without a central mullion over the coil path.
+        x=outside-side*(WALL+.128)
+        box('Glazed return',(x,-.088,(TOP+FLOOR)/2),(.241,.017,WALL_H-.126),apron,.008)
+        box('End grain | glass',(x-side*.123,-.086,(TOP+FLOOR)/2),(.011,.023,WALL_H-.13),section,.005)
+        box('Glass base shoe',(x,-.078,FLOOR-.058),(.264,.073,.012),steel,.004)
+    for z,th,m in [(.263,.018,steel),(.225,.047,fibre),(.185,.017,coal),(.163,.022,steel)]:
+        box('Cut slab strata',(C,-.134,z),(HOUSE_W+.185,.023,th),m,.004)
+    box('Rebated header',(C,-.095,TOP-.055),(HOUSE_W-.351,.05,.054),steel,.006)
+    box('Frosted fascia edge',(C,-.114,TOP-.094),(HOUSE_W-.37,.018,.022),section,.004)
+    # Slatted entry return and a narrow recessed brass wash, seen edge-on.
+    for j in range(19):
+        box('Entrance battens',(R-WALL-.026,.174+j*.061,FLOOR+WALL_H*.5),(.046,.039,WALL_H-.12),wood,.007)
+    box('Return trim',(R-WALL-.035,1.372,FLOOR+WALL_H*.5),(.038,.032,WALL_H-.118),bronze,.004)
+    box('Recessed light slit',(R-WALL-.039,1.409,FLOOR+WALL_H*.5),(.039,.027,WALL_H-.146),warm,.004)
+    # Actual masonry opening, frames, stops, sill, separate glass panes and curtain folds.
+    x1=C+.15;x2=R-.48;z1=FLOOR+.45;z2=TOP-.235
+    for a,b,u,v in [(L+WALL,x1,FLOOR,TOP),(x2,R-WALL,FLOOR,TOP),(x1,x2,FLOOR,z1),(x1,x2,z2,TOP)]:
+        box('Window rough opening',((a+b)/2,D-WALL/2,(u+v)/2),(b-a,WALL,v-u),plaster,.002)
+    for z in (z1,z2):
+        box('Window rail',((x1+x2)/2,D-.125,z),(x2-x1,.11,.064),coal,.006)
+    for j in range(4):
+        x=x1+j*(x2-x1)/3
+        box('Mullion',(x,D-.118,(z1+z2)/2),(.055,.087,z2-z1),coal,.004)
+        if j:
+            x-=(x2-x1)/6
+            box('Double glazing',(x,D-.105,(z1+z2)/2),((x2-x1)/3-.05,.016,z2-z1-.052),glazing,.003)
+            box('Glazing bead',(x,D-.148,z1+.033),((x2-x1)/3-.05,.023,.023),steel,.004)
+    box('Oak deep sill',((x1+x2)/2,D-.156,z1-.047),(x2-x1+.14,.36,.069),oak)
+    for side in (-1,1):
+        x0=x1 if side<0 else x2
+        def curtain(u,v):
+            return (x0+side*(.20-(.48-.105*v)*u), D-.39+.055*cos(10*pi*u+.42*sin(pi*v))+.014*sin(19*pi*u), FLOOR+.038+v*(WALL_H-.08)+.012*cos(10*pi*u))
+        sheet('Pinch pleat linen',80,16,curtain,linen,.004)
+    box('Oak skirting',(C,D-.216,FLOOR+.046),(HOUSE_W-.4,.055,.09),soffit,.004)
+    box('Acoustic slats substrate',(L+.68,D-.218,(TOP+FLOOR)/2),(.93,.056,WALL_H),soffit)
+    for j in range(15):
+        box('Reeded ash',(L+.26+.06*j,D-.266,(TOP+FLOOR)/2),(.041,.056,WALL_H-.04),wood,.006)
+    box('Ceiling',(C,D/2,TOP+.034),(HOUSE_W,D+.04,.092),plaster)
+    box('Cut header',(C,-.032,TOP+.022),(HOUSE_W+.053,.081,.15),basalt,.012)
+    box('Lintel trim',(C,-.066,TOP-.056),(HOUSE_W,.018,.012),steel,.003)
+    # The front gable has a stepped solid backing to below both roof planes.
+    half=HOUSE_W/2+EAVE;angle=atan2(RIDGE_RISE,half);peak=TOP+RIDGE_RISE+.013
+    gable(-.074,D+.06,TOP+.003,half, RIDGE_RISE,basalt)
+    for j in range(-35,36):
+        x=j*.077;h=RIDGE_RISE*(1-abs(x)/half)-.045
+        if h>0:
+            box('Tongue and groove gable',(C+x,-.096,TOP+.07+h/2),(.071,.047,h),wood,.004)
+    box('Drip flashing',(C,-.141,TOP+.094),(HOUSE_W+.085,.08,.043),steel,.005)
+    for s in (-1,1):
+        length=math.hypot(half,RIDGE_RISE);r=(0,s*angle,0)
+        def roof(x,y,z):
+            return (C+s*(x*cos(angle)+z*sin(angle)),y,peak-x*sin(angle)+z*cos(angle))
+        box('Vented soffit',roof(length/2,D/2,-.031),(length,D+.66,.11),soffit,.012,r)
+        box('Standing seam roof',roof(length/2,D/2,.057),(length+.05,D+.77,.109),steel,.014,r)
+        box('Folded metal fascia',roof(length/2,-.395,.014),(length+.056,.114,.193),steel,.014,r)
+        box('Eave drip',roof(length/2,-.457,-.065),(length+.05,.019,.025),coal,.004,r)
+        box('Fascia seam',roof(length/2,-.451,.094),(length+.07,.024,.024),steel,.005,r)
+        for j in range(12):
+            box('Zinc batten',roof(length/2,.02+j*.435,.116),(length,.025,.034),steel,.005,r)
+        def cap(u,v):
+            if s<0:u=1-u
+            x=length*u
+            y=-.491+.009*sin(x*9)+.006*cos(21*x)+.003*sin(x*52)+v*(D+.95)
+            z=.223+.008*sin(21*x+y)+.005*cos(x*45+13*y)+.021*sin(6*x-y*5)+.015*cos(9*y+4*x)
+            return roof(x,y,z)
+        sheet('Wind packed ridge snow',130,50,cap,snow,.133)
+        x=C+s*(half+.089)
+        post('Half-round gutter',(x,-.375,TOP-.015),(x,D+.34,TOP-.015),.074,steel,k=36)
+        post('Snow roll',(x,-.36,TOP+.086),(x,D+.34,TOP+.086),.073,snow)
+        gutter_y=2.89 if s<0 else .51
+        tube('Rain leader',elbow([(x,gutter_y,TOP),(x,gutter_y,TOP-.3),(C+s*(HOUSE_W/2+.085),gutter_y,TOP-.54),(C+s*(HOUSE_W/2+.085),gutter_y,.23)],.09),.048,steel)
+    post('Rolled ridge',(C,-.483,peak+.076),(C,D+.44,peak+.076),.089,steel,k=36)
+    post('Ridge drift',(C,-.51,peak+.181),(C,D+.44,peak+.181),.104,snow,k=32)
+    # Thin specular front with no logo or artwork applied to the glass.
+    box('Ghost facade',(C,-.022,FLOOR+WALL_H/2),(HOUSE_W-WALL*2,.012,WALL_H-.09),ice,.004)
+def furnish():
+    # Sofa, piping and offset throw cushions.
+    sx=L+1.57;sy=D-.862
+    for i in (-1,1):
+        for j in (-1,1):
+            x=sx+i*.992;y=sy+j*.315
+            post('Walnut feet',(x,y,FLOOR),(x,y,FLOOR+.17),.034,wood,.047)
+        pillow('Arm',(sx+1.09*i,sy,FLOOR+.412),(.227,.955,.559),fabric,.29)
+    box('Sofa rail',(sx,sy,FLOOR+.158),(2.33,.882,.125),wood,.033)
+    pillow('Divan',(sx,sy,FLOOR+.246),(2.303,.929,.202),fabric,.25)
+    pillow('Back rail',(sx,sy+.367,FLOOR+.561),(2.25,.233,.695),fabric,.25,(-.10,0,0))
+    stitch=mat('Welt cord','a6947b',.8)
+    for i in (-1,1):
+        x=sx+i*.494
+        pillow('Down seat',(x,sy-.102,FLOOR+.389),(.987,.744,.209),fabric,.32,jitter=.006)
+        pillow('Down back',(x,sy+.19,FLOOR+.722),(.982,.272,.634),fabric,.4,(-.205,0,i*.019),jitter=.018)
+        tube('Seat seam',[(x+.479*math.copysign(abs(cos(t))**.32,cos(t)),sy-.1+.369*math.copysign(abs(sin(t))**.32,sin(t)),FLOOR+.422) for t in np.arange(0,tau,.062)],.005,stitch,True)
+    for i,col in enumerate(['a3552a','dbbc89','566263']):
+        m=pbr('Woven throw',col,'ddd1b2' if i==1 else col,.83,30,170,.45,.01)
+        pillow('Scatter cushion',(sx+[-.77,-.48,.748][i],sy-.105-.11*(i%2),FLOOR+.685),(.465,.213,.459 if i!=1 else .362),m,.49,(-.24,.24 if i==2 else -.18,.22 if i==0 else -.12),jitter=.048)
+    # Low elliptical four-legged coffee table.
+    x=C+.488;y=D-1.934
+    for i in (-1,1):
+        for j in (-1,1):
+            post('Splayed oak leg',(x+i*.42,y+j*.196,FLOOR),(x+i*.315,y+j*.142,FLOOR+.374),.026,wood,.049)
+    o=lathe('Bullnose coffee table',(x,y,FLOOR+.376),[(0,-.041),(.533,-.041),(.607,-.02),(.614,.002),(.604,.017),(.54,.019),(0,.019)],oak,64);o.scale.y=.59
+    for j,m in enumerate([coal,linen]):
+        box('Book',(x-.173,y,FLOOR+.415+.038*j),(.28,.198,.038),m,.005,(0,0,-.176+j*.292))
+    lathe('Cup',(x+.14,y-.04,FLOOR+.396),[(.039,0),(.048,.006),(.057,.097),(.051,.098),(.047,.074),(0,.072)],ceramic)
+    lathe('Small vase',(x+.328,y+.09,FLOOR+.396),[(.048,0),(.076,.035),(.074,.11),(.035,.154),(.031,.203),(.023,.203)],bronze)
+    # Original framed landscape relief.
+    x=L+1.877;z=FLOOR+1.602
+    box('Gallery frame',(x,D-.241,z),(1.02,.069,1.143),wood,.012)
+    box('Passepartout',(x,D-.282,z),(.967,.018,1.088),linen,.003)
+    box('Paper',(x,D-.297,z),(.771,.008,.894),mat('Parchment','d2bb98'),.002)
+    post('Printed sun',(x+.143,D-.308,z+.153),(x+.143,D-.305,z+.153),.096,mat('Ochre','af633a'),k=40,edge=0)
+    for j,color in enumerate(['a18f77','747b73','4e544d']):
+        pts=[(x-.383+u*.766,D-.311-j*.002,z+.092-j*.144+.065*cos(u*6+j*2)+.029*sin(u*12+j)) for u in np.linspace(0,1,40)]
+        pts +=[(x+.383,pts[0][1],z-.445),(x-.383,pts[0][1],z-.445)]
+        mesh('Woodblock hillside',pts,[tuple(range(len(pts)))],mat('Ink',color))
+    # Handmade branching ficus in a ribbed stone pot.
+    rng=random.Random(386);x=R-.595;y=D-.917
+    lathe('Stoneware planter',(x,y,FLOOR),[(.14,0),(.185,.025),(.228,.365),(.216,.381),(.188,.375),(.18,.328),(0,.325)],stucco)
+    leaves=[mat('Wax leaf',c,.42) for c in ['31473a','516141','738054']]
+    for i in range(6):
+        a=i*2.4;h=rng.uniform(.48,1.302);s=Vector((x,y,FLOOR+.33));e=s+Vector((.26*cos(a),.25*sin(a),h))
+        tube('Tree stem',[(*s,1),(*s.lerp(e,.54),.62),(*e,.22)],.015,wood)
+        for j in range(10):
+            base=s.lerp(e,.43+.06*j);b=j*2.4+a
+            v=Vector((cos(b),sin(b),rng.uniform(-.2,1)))*rng.uniform(.128,.243);u=Vector((sin(b),-cos(b),.08))*.063
+            tip=base+v+Vector((0,0,-.057));middle=base+.5*v
+            mesh('Ficus leaf',[base,middle+u,tip,middle-u,middle+Vector((0,0,.034))],[(0,1,4),(1,2,4),(2,3,4),(3,0,4)],rng.choice(leaves),smooth=True)
+    # Pleated silk pendant, recessed lights, cove.
+    x=C+.994;y=D-1.741
+    post('Canopy',(x,y,TOP-.054),(x,y,TOP),.095,coal)
+    post('Fabric cord',(x,y,TOP-.766),(x,y,TOP-.02),.006,coal)
+    post('Socket',(x,y,TOP-.762),(x,y,TOP-.648),.046,bronze)
+    shade=pbr('Silk shade','b89773','fff7de',.63,10,170,.1,.003);shade.cycles.emission_sampling='NONE'
+    dimmers.append((finish(shade,'ffcd90',0),.007,.588))
+    sheet('Pleated linen light',152,12,lambda u,v:(x+(.33-.186*v+.009*cos(38*tau*u))*cos(tau*u),y+(.33-.186*v+.009*cos(38*tau*u))*sin(tau*u),TOP-.988+.261*v),shade,.004)
+    for j in range(2):
+        r=[.331,.144][j]
+        tube('Lamp trim',[(x+r*cos(t),y+r*sin(t),TOP-.987+.261*j) for t in np.arange(0,tau,.09)],.006,bronze,True)
+    for x in [L+.92,C,R-.92]:
+        for y in [.73,D-.95]:
+            post('Spot bezel',(x,y,TOP-.032),(x,y,TOP-.011),.061,steel)
+            post('Inset light',(x,y,TOP-.034),(x,y,TOP-.032),.045,warm)
+    box('Recessed wall wash',(C,D-.402,TOP-.054),(HOUSE_W-.49,.031,.041),warm,.005)
+def lights():
+    w=bpy.data.worlds.new('Cobalt dusk');sc.world=w;w.use_nodes=True
+    coord=node(w,'TexCoord');z=node(w,'SeparateXYZ');link(w,coord.outputs['Normal'],z.inputs[0])
+    neg=node(w,'Math',operation='MULTIPLY');neg.inputs[1].default_value=-3.5;link(w,z.outputs[2],neg.inputs[0])
+    link(w,ramp(w,neg.outputs[0],'46638e','0b1b3a',0,.91),w.node_tree.nodes['Background'].inputs[0])
+    w.node_tree.nodes['Background'].inputs[1].default_value=.69
+    # Soft cloud structure above the valley, separate from the lighting dome.
+    bg=w.node_tree.nodes['Background']
+    sky=ramp(w,neg.outputs[0],'687fa4','142949',0,.47)
+    skytex=noise(w,coord.outputs['Normal'],6.5,5)
+    clouds=node(w,'MixRGB',blend_type='MULTIPLY');clouds.inputs[0].default_value=.64
+    link(w,sky,clouds.inputs[1]);link(w,skytex,clouds.inputs[2])
+    dome=node(w,'MixRGB');link(w,node(w,'LightPath').outputs['Is Camera Ray'],dome.inputs[0])
+    link(w,bg.inputs[0].links[0].from_socket,dome.inputs[1]);link(w,clouds.outputs[0],dome.inputs[2]);link(w,dome.outputs[0],bg.inputs[0])
+    area('Lunar backlight',(5,9,6),(0,0,0),'b3d4ff',1.21,5.5,kind='SUN')
+    area('Open sky',(-3,-4,6),(0,0,.3),'b3d5ff',108,5.5)
+    area('Blue hour strip',(-5.9,.75,3.6),(UX,UY,.7),'adcfff',95,3,.66)
+    area('Snow bounce',(-1.8,-4.1,1.23),(UX,UY,.85),'dbedff',39,3.5,1.12)
+    window=area('Shaded interior window',(C+1,D-.34,1.98),(C,1,1),'bcdcff',10.9,1.6,1.8)
+    window.data.temperature=4550;window.data.use_temperature=True
+    for s in (-1,1):
+        x=C+s*1.03
+        soffit_lamp=area('Soffit grazer',(x,-.307,TOP+.675),(x,-.079,TOP+.28),'ffc48c',.46,1.92,.067)
+        heat_lights.append((soffit_lamp.data,.445,2.12))
+    for name,pos,aim,col,lo,hi,s,a in [
+       ('Grazing strip',(R-WALL-.17,1.437,1.87),(R-WALL,1.76,1.86),'ffbf79',.48,7,.061,2.29),
+       ('Indirect floor',(C,1.95,FLOOR+.126),(C,1.95,3),'ffae60',0,172,4.22,2.72),
+       ('Back cove',(C,D-.66,TOP-.13),(C,D-.23,1.32),'ffcd96',1.58,32,4.22,.26),
+       ('Wall bounce',(C,1.78,1.95),(C,1,1),'ffbd83',.58,66,.886,0),
+       ('Pendant pool',(C+.994,D-1.741,TOP-1.146),(C+.52,D-1.91,.46),'ffbf7d',.69,22,.5,.5),
+       ('Floor edge',(C,.44,FLOOR+.319),(C,.35,.37),'ff902e',0,41,4.3,.6)]:
+        l=area(name,pos,aim,col,lo,s,a,kind='AREA' if a else 'POINT')
+        if name=='Pendant pool':l.visible_glossy=False
+        heat_lights.append((l.data,lo,hi))
+def render_pass(name,region=None,samples=None):
+    if region:
+        sc.render.use_border=True;sc.render.use_crop_to_border=True
+        sc.render.border_min_x,sc.render.border_max_x,sc.render.border_min_y,sc.render.border_max_y=region
+    else:sc.render.use_border=False
+    cy.samples=samples or args.samples
+    file=CACHE/(name+'.exr');sc.render.filepath=str(file);sc.render.image_settings.file_format='OPEN_EXR'
+    sc.render.image_settings.color_depth='16';sc.render.image_settings.color_mode='RGB'
+    log('begin',name,W,H,cy.samples)
+    bpy.ops.render.render(write_still=True);log('end',name)
+def light_level(u):
+    for l,a,b in heat_lights:
+        l.energy=a+u*(b-a)
+        l.use_temperature=True
+        l.temperature=4550 if u==0 else 2920
+        l.color=rgb('b5d2fa' if u==0 else 'fff0e3')[:3]
+    for inp,a,b in dimmers:inp.default_value=a+u*(b-a)
+    finish(warm,'c6e1fb' if u==0 else 'ffbe80',.028 if u==0 else .914)
+heat_lights=[];dimmers=[]
+def pipework():
+    copper=pbr('Insulated line','504439','a8987a',.34,28,125,.054,.002,.62)
+    copper.cycles.emission_sampling='NONE'
+    # All illumination on pipes below the floor comes from these 3D surfaces.
+    pipe=tube('Continuous supply and return',LOOP,.0265,copper,res=6)
+    pipe.visible_shadow=False
+    jacket=glass(mat('Laminated tube sleeve','c4dff5',.13,.42,'83bfea',.084),.122,.69)
+    for yy in [SUPPLY_Y,BACK_Y]:
+        x0=L-.112;x1=x0+.35
+        # Open tubular sleeve with transparent cut faces and rolled collars.
+        def skin(u,v):
+            return x0+.35*u,yy+.064*cos(tau*v),PZ+.064*sin(tau*v)
+        sheet('Service sleeve | clear jacket',4,64,skin,jacket,.005)
+        for xx in (x0,x0+.023,x1-.02,x1):
+            tube('Reveal ring',[(xx,yy+.063*cos(t),PZ+.063*sin(t)) for t in np.linspace(0,tau,60,endpoint=False)],.006,steel if xx in (x0,x1) else bronze,True)
+    for source in [q,p]:
+        xx,yy,zz=source
+        for d,w in [(.03,.019),(.071,.009)]:
+            post('Union',(xx+d-w,yy,zz),(xx+d+w,yy,zz),.048,steel,k=12,edge=.004)
+            post('Ferrule',(xx+d+w,yy,zz),(xx+d+w+.009,yy,zz),.043,bronze)
+    for xx,yy,zz in [(q[0]+.36,q[1]+.077,.471)]:
+        for dz in [-.018,.018]:
+            post('Locking ring',(xx,yy,zz+dz-.007),(xx,yy,zz+dz+.007),.036,steel,edge=.003)
+
+def landscape():
+    rng=random.Random(119)
+    def snowfield(u,v):
+        x,y=(u-.5)*32,v*28-8
+        z=.025*sin(2*x+.87*y)+.033*sin(y*1.8)+.018*cos(x*3-y*4.4)+.007*cos(x*12+y*17)+.004*sin(22*x-3*y)
+        a=min(1,max(0,(y-1)*.29)+max(0,-x-4.38)+max(0,-y-1)*.46)
+        return x,y,-.004+z*(.19+a)+a*(.074+.09*cos(x*.83+y*.36)+.113*sin(y*.56-x*.6)+.012*y)
+    sheet('Unbroken snowpack',310,274,snowfield,snow)
+    # Snow hugging the building edge and drifts at either side of the pad.
+    for x,y,rx,ry,high in [(-4.87,-.66,1.44,.48,.135),(-4.38,-1.03,.62,.211,.081),(-2.86,-1.169,.73,.274,.061),(-1.34,-.81,.72,.48,.073),(1.34,-.179,1.95,.33,.075),(4.425,-.27,.96,.387,.121),(-.82,1.125,.48,1.06,.154)]:
+        def drift(u,v):
+            a=2*u-1;b=2*v-1
+            t=high*(1-a*a-b*b+.11*sin(6*a+2*b)+.092*cos(12*b-6*a)+.06*cos(21*a-17*b))
+            return x+a*rx,y+b*ry,t-.071*(a**10+b**10)
+        sheet('Drift',62,27,drift,snow)
+    # Terrain profiles and tinted aerial perspective, built beyond the set.
+    for i,(y,z,sh,col) in enumerate([(70,8.32,2.45,'405883'),(47,5.35,1.84,'31486a'),(30,3.35,.97,'20344f')]):
+        m=mat('Haze range',col,.93,0,col,.63)
+        def hill(u,v):
+            x=(u-.5)*124;yy=y-6*v
+            d=sh*(.63*cos(.168*x+i*8)+.32*sin(.417*x-i)+.14*cos(.86*x+i*2)+.06*sin(2.4*x)+.035*sin(5.7*x))
+            return x,yy,(z+d)*(1-v)-2.4*v
+        sheet('Blue hour ridge',820,2,hill,m)
+    # Layered subalpine conifers. Each bough has a branch fan, drooping tips and patchy snow.
+    bark=pbr('Pine bark','1c1413','49423d',.91,3,26,grain=(6,6,.37))
+    firs=[]
+    for k in range(3):
+        needle=mat('Needles','0c1b23',.83,0,['101d28','1a2d4b','2a4162'][k],.72)
+        frost=mat('Snow on boughs',['7995bb','617697','445677'][k],.84,0,['162942','233b5d','2b4162'][k],.55)
+        firs.append((needle,frost))
+    def pine(x,y,z,h,k,detail=1):
+        vv=[];ff=[];ids=[]
+        def tri(a,b,c,typ):
+            i=len(vv);vv.extend((a,b,c));ff.append((i,i+1,i+2));ids.append(typ)
+        layers=int(15*detail+7)
+        for level in range(layers):
+            f=(level+rng.uniform(.1,.72))/layers
+            n=int(detail*7+6-f*3);off=rng.random()*6
+            for j in range(n):
+                a=off+j*tau/n+rng.uniform(-.15,.15);dx=cos(a);dy=sin(a)
+                r=(1-f)**.78*rng.uniform(.146,.254)
+                top=f*.86+.117+rng.uniform(-.021,.025)
+                def v(u,w,d):
+                    return (x+h*r*(u*dx-w*dy),y+h*r*(u*dy+w*dx),z+h*(top+d*r+u*(.027-.077*(1-f))+.043*u**4*(1-f)))
+                base=v(.01,0,.046);tip=v(1.,0,-.012)
+                for side in (-1,1):
+                    tri(base,v(.616,side*.206,-.07),tip,0)
+                    steps=int(4+detail*5)
+                    for l in range(steps):
+                        u=l/steps;size=rng.uniform(.7,1.3);reach=.32*(1-u*.87)*size
+                        t=v(min(u+.29,1.08),side*reach,-.122*size)
+                        tri(v(u,0,.01),t,v(u+.24,side*.063,-.016),0)
+                        if k==2:
+                            tri(v(u,0,.05),v(u+.22,side*reach*.97,-.04),v(u+.28,0,.05),1)
+                            continue
+                        # Needle fans under lumpy, irregular curved clumps of fresh snow.
+                        if rng.random()>.15:
+                            zoff=rng.uniform(.024,.122);rw=rng.uniform(.037,.105)
+                            prev=None
+                            for ll in range(6 if k==0 else 4):
+                                frac=ll/(5 if k==0 else 3); a0=u+.227*frac;w0=side*reach*.99*frac
+                                rise=zoff-.115*frac+.019*sin(frac*pi)
+                                width=rw*(.39+.66*sin(frac*pi))
+                                ix=len(vv)
+                                if k==0:
+                                    vv.extend([v(a0+width*a,w0,rise-.074*(a*a)+rng.uniform(-.012,.012)) for a in [-1,-.62,-.26,.26,.62,1]])
+                                else:vv.extend([v(a0-width,w0,rise-.055),v(a0,w0,rise),v(a0+width,w0,rise-.062)])
+                                if prev is not None:
+                                    for j0 in range(5 if k==0 else 2):
+                                        ff.append((prev+j0,ix+j0,ix+j0+1,prev+j0+1));ids.append(1)
+                                prev=ix
+                        for q0 in range(13 if k==0 else 3):
+                            it=rng.uniform(.09,1.04)
+                            tri(v(u+.08*it,side*reach*it,-.047*it),v(u+(.104 if k==0 else .174)*it,side*reach*it,-.063*it),v(u+.19*it+.049,side*(reach*it+rng.uniform(.024,.112)),rng.uniform(-.271,-.087)*size),0)
+        o=mesh('Norway spruce',vv,ff,firs[k][0],smooth=True);o.data.materials.append(firs[k][1])
+        o.data.polygons.foreach_set('material_index',np.array(ids,dtype=np.int32))
+        post('Trunk',(x,y,z-.46),(x,y,z+h*.95),.012*h,bark,.002,k=9,edge=0)
+    for j in range(47):
+        y=rng.uniform(15,27); x=rng.uniform(-18,16)
+        pine(x,y,-.33,rng.uniform(2.914,4.56),2,.24)
+    for x,y,h in [(-6.64,6.39,4.17),(-5.6,7.33,3.71),(-4.35,10.6,3.79),(-2.88,12.1,3.74),(-.68,8.9,4.27),(.11,9.4,3.52),(6.19,8.4,5.66),(7.26,7.77,4.89),(5.4,10.7,3.69),(8.65,9.44,5.3),(4.57,11.63,4.21)]:
+        pine(x,y,.08,h,1,.86)
+    for x,y,h in [(-5.98,2.46,4.23),(-1.78,4.106,3.76),(-1.03,3.8,2.97),(6.05,1.52,4.63),(5.964,3.97,3.62)]:
+        pine(x,y,.025,h,0,1.21)
+    # Split stone terrace, snow caps and distant amber windows.
+    rock=pbr('Rough fieldstone','2a3547','606976',.84,4,54,.37,.056)
+    for j in range(3):
+        x=-10-rng.random()
+        while x<L-.11:
+            width=min(L-.11-x,rng.uniform(.41,1.1))
+            box('Boundary wall',(x+width/2,3.134+rng.uniform(-.022,.022),.084+j*.222),(width-.005,.432,.221),rock,.032,(0,rng.uniform(-.02,.02),0))
+            x+=width
+    # Wind scour: the cover is thin at the front edge, deeper against the lee side.
+    def snowbank(u,v):
+        x=-10+u*(10+L-.11)
+        n=.009*sin(7.5*x+.7)+.008*cos(17.8*x)+.004*sin(48*x)
+        edge=2.905+.016*cos(5.8*x)+.021*sin(3*x+.56)+n
+        y=edge+(.56+.021*cos(8*x))*v
+        z=.64+(.041+.016*cos(4*x)+n)*sin(pi*v)**.52+.003*sin(72*x+v*7)+.006*cos(19*x-4*v)
+        return x,y,z
+    sheet('Wind-swept terrace',480,32,snowbank,snow,.028)
+
+def condenser():
+    global fan, shell, ghost, pad, fan_origin
+    case=pbr('Powder coat | oyster grey','b5bcc2','dce2e4',.38,88,180,.031,.003,.25)
+    grate=pbr('Weather guard','242a32','42494d',.36,88,210,.05,.002,.43)
+    fin=mat('Blade | satin graphite','798896',.28,.44)
+    trim=mat('Rolled edge','8897a0',.28,.69)
+    black=mat('Shadow line','0a1016',.44)
+    shield=glass(mat('Frosted enamel','a0c1d9',.19,.62,'8fc6ef',.082),.132,.96)
+    ghosttrim=glass(mat('X-ray rolled rim','b2cee5',.18,.5,'9fd5fd',.264),.29,.99)
+    haze=glass(mat('Reflective veil','8398ac',.14,.53,'a7d9fe',.07),.112,.74)
+    pad=pbr('Broomed concrete','747984','c4c6ca',.74,8,107,.28,.011)
+    shell=[];ghost=[];fan=[]
+    def panel(n,xyz,size,m,b=.008,rot=0,group=shell):
+        o=box(n,trans(*xyz),size,m,b,(rot,0,TURN),4);group.append(o);return o
+    def arc(n,x,y,z,r,rad,m,group=shell):
+        o=tube(n,[trans(x+r*cos(t),y,z+r*sin(t)) for t in np.linspace(0,tau,100,endpoint=False)],rad,m,True)
+        group.append(o)
+    def disk(n,x,y,z,r,d,m,g=shell):
+        o=post(n,trans(x,y+d/2,z),trans(x,y-d/2,z),r,m,k=56,edge=min(.006,d*.3))
+        g.append(o)
+    u=UNIT_W/2;w=UNIT_D/2;h=UNIT_H/2
+    fixed=[]
+    panel('Plinth',(0,0,-UZ+.045),(UNIT_W+.296,UNIT_D+.294,.136),pad,.023,group=fixed)
+    for x in (-.742,.742):
+        panel('Bracket',(x,0,-.634),(.129,.61,.153),steel,.015,group=fixed)
+        panel('Shoe',(x,0,-.685),(.228,.706,.031),trim,.008,group=fixed)
+        panel('Isolator',(x,0,-.703),(.224,.713,.021),black,.007,group=fixed)
+        for i in (-1,1):
+            for j in (-1,1):
+                a=trans(x+i*.084,j*.313,-.672);post('Anchor',a,Vector(a)+Vector((0,0,.023)),.018,coal,k=6)
+    panel('Drain pan',(0,0,-h+.019),(UNIT_W,UNIT_D,.064),steel,.017,group=fixed)
+    panel('Carcass',(0,.090,.009),(UNIT_W-.03,.495,UNIT_H-.05),case,.039)
+    panel('Raked top',(0,0,h-.015),(UNIT_W+.024,UNIT_D+.026,.049),case,.017)
+    panel('Top return',(0,-w-.005,h-.041),(UNIT_W-.021,.021,.027),trim,.007)
+    panel('Corner return',(-u+.027,0,0),(.068,UNIT_D,UNIT_H-.05),case,.019)
+    panel('Service panel',(u*.603,-.26,0),(u*.786,.201,UNIT_H-.102),case,.017)
+    panel('Panel reveal',(.188,-w+.01,0),(.044,.036,UNIT_H-.093),black,.004)
+    panel('Lower return',(0,-w+.008,-h+.056),(UNIT_W-.02,.048,.047),case,.011)
+    for j in range(18):
+        panel('Heat sink slot',(-u-.008,.049,.449-j*.052),(.012,.459,.028),grate,.005)
+    for i in (-1,1):
+        for j in (-1,1):
+            disk('Countersunk bolt',u*.60+i*.328,-w-.014,j*.451,.011,.009,trim)
+    # Real rotor behind the louvers. A 72-degree phase library avoids temporal aliasing.
+    x=-u*.402
+    panel('Shroud',(x,-.216,.0),(1.116,.074,1.011),grate,.027)
+    disk('Inlet',x,-.264,0,.485,.016,black)
+    arc('Venturi',x,-.29,0,.482,.017,trim)
+    arc('Shadow bevel',x,-.282,0,.457,.013,coal)
+    fan_origin=Vector(trans(x,-.305,0))
+    for j in range(5):
+        def blade(u,v):
+            a=j*tau/5-.61*u+.632*v*(.67+.55*u)
+            r=.064+u*(.394-.106*(v-.5)**2)
+            return (r*cos(a),.036*(v-.5)+.008*sin(u*pi),r*sin(a))
+        o=sheet('Swept blade',18,10,blade,fin,.007)
+        o.location=fan_origin;o.rotation_euler.z=TURN;fan.append(o);shell.append(o)
+    disk('Fan hub',x,-.318,0,.116,.045,grate)
+    disk('Fan cap',x,-.341,0,.083,.015,fin)
+    for j in range(5):
+        a=j*tau/5;disk('Hub fastening',x+.094*cos(a),-.343,.094*sin(a),.009,.012,trim)
+    for i in (-1,1):
+        panel('Vertical surround',(x+i*.556,-w,.006),(.036,.055,.999),grate,.008)
+        panel('Horizontal surround',(x,-w,i*.485),(1.13,.055,.041),grate,.01)
+    for j in range(17):
+        z=(j-8)*.056
+        panel('Extruded louver',(x,-w-.024,z),(1.103,.043,.015),grate,.004,.133)
+        panel('Louver sheen',(x,-w-.045,z+.006),(1.092,.004,.003),trim,.001)
+    for i in (-1,1):panel('Brace',(x+i*.282,-w-.009,0),(.013,.016,.96),coal,.004)
+    panel('Frost housing',(0,0,0),(UNIT_W,UNIT_D,UNIT_H),shield,.046,group=ghost)
+    panel('Glass lid',(0,0,h-.014),(UNIT_W+.027,UNIT_D+.025,.046),ghosttrim,.021,group=ghost)
+    for i in (-1,1):
+        panel('Tinted end cap',(i*(u-.016),0,0),(.034,UNIT_D,UNIT_H-.036),ghosttrim,.014,group=ghost)
+        panel('Glass edge',(0,-w,i*.513),(UNIT_W-.052,.019,.027),ghosttrim,.007,group=ghost)
+    panel('Service reveal',(.186,-w,0),(.012,.019,1.031),ghosttrim,.005,group=ghost)
+    arc('Ghost venturi',x,-.283,0,.469,.011,haze,ghost)
+    for j in range(17):
+        panel('Ghost louver',(x,-w,(j-8)*.056),(1.114,.013,.012),haze,.005,group=ghost)
+    # No connecting tube across the heat transfer gap.
+    air=mat('Collector | blue','4ca6c7',.26,.33,'229eff',2.02)
+    water=mat('Water side','7797ae',.21,.52,'5baddf',.48)
+    for curve,shader,r,cyclic in [(COLD,air,.0215,True),(WATER,water,.0265,False)]:
+        shader.cycles.emission_sampling='NONE'
+        o=tube(shader.name,curve,r,shader,cyclic,res=6);o.visible_shadow=False;ghost.append(o)
+    return water
+
+def turn(a):
+    for o in fan:o.rotation_euler=(0,-a,TURN)
+FAN_N=24
+FAN_BOX=(.174,.309,.211,.438)
+SHELL_BOX=(.16,.388,.163,.481)
+def rotor_angle(frame):
+    # Integral of the rotor speed. One blade pitch takes ~6.3 frames at full speed.
+    n=frame-1;v0=3.62;v1=11.45;stop=35.
+    acc=(v1-v0)/stop
+    return radians(v0*n+.5*acc*n*n if n<stop else (v0+v1)*.5*stop+v1*(n-stop))
+def spatial_reveal():
+    # Every object is intersected by the same moving oblique plane in world space.
+    # This is done before path tracing, so the fan and coil are revealed at different depths.
+    drivers=[]
+    for assembly,is_glass in [(shell,False),(ghost,True)]:
+        shaders={}
+        for ob in assembly:
+            base=ob.data.materials[0]
+            if base not in shaders:
+                m=base.copy();shaders[base]=m
+                matout=m.node_tree.nodes['Material Output'].inputs[0].links[0].from_socket
+                pos=node(m,'NewGeometry').outputs['Position']
+                dot=node(m,'VectorMath',operation='DOT_PRODUCT')
+                dot.inputs[1].default_value=(.243,.305,-1)
+                link(m,pos,dot.inputs[0])
+                diff=node(m,'Math',operation='SUBTRACT');link(m,dot.outputs['Value'],diff.inputs[1])
+                drivers.append(diff.inputs[0])
+                ramp1=node(m,'MapRange',interpolation_type='SMOOTHERSTEP')
+                ramp1.inputs[1].default_value=-.098;ramp1.inputs[2].default_value=.098
+                link(m,diff.outputs[0],ramp1.inputs[0])
+                tr=node(m,'BsdfTransparent');mix=node(m,'MixShader')
+                link(m,ramp1.outputs[0],mix.inputs[0])
+                link(m,matout,mix.inputs[2 if is_glass else 1]);link(m,tr.outputs[0],mix.inputs[1 if is_glass else 2])
+                if is_glass:surface(m,mix.outputs[0])
+                else:
+                    ab=node(m,'Math',operation='ABSOLUTE');link(m,diff.outputs[0],ab.inputs[0])
+                    band=node(m,'MapRange',interpolation_type='SMOOTHSTEP')
+                    band.inputs[1].default_value=.004;band.inputs[2].default_value=.043
+                    band.inputs[3].default_value=.327;band.inputs[4].default_value=0.
+                    link(m,ab.outputs[0],band.inputs[0])
+                    em=node(m,'Emission');em.inputs[0].default_value=rgb('a5d7f8')
+                    link(m,band.outputs[0],em.inputs[1])
+                    add=node(m,'AddShader');link(m,mix.outputs[0],add.inputs[0]);link(m,em.outputs[0],add.inputs[1])
+                    surface(m,add.outputs[0])
+            ob.data.materials[0]=shaders[base]
+    return drivers
+def plates():
+    engine();finishes();architecture();furnish();lights();pipework()
+    emit=condenser();landscape();light_level(0)
+    wet=bpy.data.materials['Insulated line']
+    def keep(n):return not args.passes or n in args.passes
+    def phase(opened):
+        for o in shell:o.hide_render=opened
+        for o in ghost:o.hide_render=not opened
+    def paint(n):
+        if keep(n):render_pass(n)
+    phase(False);paint('closed')
+    if keep('fan'):
+        for i in range(FAN_N):
+            turn(i*tau/5/FAN_N)
+            render_pass('fan%02d'%i,FAN_BOX,min(args.samples,26))
+    phase(True);paint('blue')
+    light_level(1);paint('bounce');light_level(0)
+    finish(emit,'ff7100',3.39);bs(emit).inputs[0].default_value=rgb('c76517')
+    finish(wet,'ff7300',3.19)
+    paint('amber')
+    light_level(1);paint('room')
+    if keep('peel'):
+        light_level(0);finish(emit,'5baddf',.48);bs(emit).inputs[0].default_value=rgb('7797ae')
+        finish(wet,'ff7300',0)
+        for ob in shell:ob.hide_render=False
+        drivers=spatial_reveal()
+        sc.render.use_motion_blur=True;sc.render.motion_blur_shutter=.8
+        for f in range(39,57):
+            turn(rotor_angle(f))
+            for o in fan:o.keyframe_insert('rotation_euler',frame=f)
+        zero=.243*UX+.305*UY-UZ
+        for f in range(41,55):
+            sc.frame_set(f)
+            for inp in drivers:inp.default_value=zero-.957+1.914*(f-40)/15
+            render_pass('peel%02d'%f,SHELL_BOX,min(args.samples,40))
+if args.action=='plates':plates()
+# Temporal compositing in Blender scene-linear Rec.709. All positions are projected
+# from the same 3-D stage; no footage, sprites or downloaded images.
+def sm(u):
+    u=np.clip(u,0,1);return u*u*(3-2*u)
+def ease(t,a,b):
+    v=min(1.,max(0.,(t-a)/(b-a)));return v*v*(3-2*v)
+def color(*v):return np.asarray(v,dtype='f')
+def read(n):
+    im=bpy.data.images.load(str(CACHE/(n+'.exr')),check_existing=False)
+    w,h=im.size;a=np.empty((h,w,4),'f');im.pixels.foreach_get(a.ravel())
+    bpy.data.images.remove(im)
+    return np.ascontiguousarray(a[::-1,:,:3])
+def blr(a,k):
+    if k<1:return a
+    for axis in (0,1):
+        pad=[(0,0)]*a.ndim;pad[axis]=(k+1,k)
+        c=np.cumsum(np.pad(a,pad,mode='edge'),axis=axis,dtype=np.float32)
+        a=(c[2*k+1:]-c[:-2*k-1])/(2*k+1) if axis==0 else (c[:,2*k+1:]-c[:,:-2*k-1])/(2*k+1)
+    return a
+def blur(a,k,step=1):
+    # Two separable boxes approximate an optical blur. Bilinear upscale for large kernels.
+    w=a.shape[1];h=a.shape[0]
+    if step==1:return blr(blr(a,k),k)
+    sample=a[:h//step*step,:w//step*step].reshape(h//step,step,w//step,step,-1).mean(axis=(1,3))
+    c=blur(sample,max(1,round(k/step)))
+    def indices(l):
+        u=np.clip((np.arange(l,dtype='f')+.5)/step-.5,0,l//step-1.0001)
+        ix=u.astype(int);return ix,(u-ix).astype('f')
+    x,u=indices(w);y,v=indices(h)
+    b=c[:,x]*(1-u[None,:,None])+c[:,x+1]*u[None,:,None]
+    result=b[y]*(1-v[:,None,None])+b[y+1]*v[:,None,None]
+    return result if a.ndim==3 else result[:,:,0]
+ratio=W/1920
+Y,X=np.ogrid[:H,:W];X=(X.astype('f')+.5)/ratio;Y=(Y.astype('f')+.5)/ratio
+def curve_param(pts,a,b):
+    d=np.array(pts);s=np.r_[0,np.cumsum(np.linalg.norm(np.diff(d,axis=0),axis=1))]
+    return np.array([px(v) for v in pts]),a+(b-a)*s/s[-1]
+def paint_path():
+    # Store true distance of every visible thermal path sample, including the returns.
+    dist=np.full((H,W),1e3,'f');clock=np.full((H,W),20.,'f');selector=np.zeros((H,W),'f')
+    for group,(curve,a,b) in enumerate([(WATER,2.47,3.8),(feed,3.8,4.176),(runs,4.176,5.11),(back,5.11,5.56)]):
+        pp,tt=curve_param(curve,a,b)
+        if group==0:
+            # Contact fronts start on the receiving face and move into the water bank.
+            x,y,z=np.array(curve).T;local=(x-UX)*cos(TURN)+(y-UY)*sin(TURN)
+            tt=2.481+.641*sm((.264-(z-UZ))/.45)+.665*sm((local-.306)/.693)
+        for v,w,s,e in zip(pp,pp[1:],tt,tt[1:]):
+            dd=w-v
+            margin=round(28*ratio)
+            x=max(0,int(min(v[0],w[0]))-margin);y=max(0,int(min(v[1],w[1]))-margin)
+            rx=min(W,int(max(v[0],w[0]))+margin);ry=min(H,int(max(v[1],w[1]))+margin)
+            ix=np.s_[y:ry,x:rx]
+            xx=X[:,x:rx]*ratio-v[0];yy=Y[y:ry]*ratio-v[1]
+            u=np.clip((xx*dd[0]+yy*dd[1])/max(.0001,dd@dd),0,1)
+            d=np.hypot(xx-dd[0]*u,yy-dd[1]*u)/ratio
+            closer=d<dist[ix]
+            clock[ix][closer]=(s+u*(e-s))[closer];dist[ix][closer]=d[closer];selector[ix][closer]=group+1
+    return dist,clock,selector
+def polygon(poly):
+    pts=np.array(poly)/ratio;ctr=pts.mean(axis=0)
+    a=np.full((H,W),10000.,'f')
+    for u,v in zip(pts,np.roll(pts,-1,axis=0)):
+        n=(v-u)[::-1]*color(1,-1);n*=np.sign(n@(ctr-u))/np.linalg.norm(n)
+        a=np.minimum(a,(X-u[0])*n[0]+(Y-u[1])*n[1])
+    return a
+def mattes():
+    # Foreground holdouts for mist, defocused snow and rear air intake.
+    l,r=HOUSE_W/2+EAVE, RIDGE_RISE
+    corner=px((C-l-.216,-.49,TOP+.235));ridge=px((C,-.51,TOP+r+.337));edge=px((C+l+.201,-.49,TOP+.232))
+    wall=polygon([px((L-.18,.53,TOP)),px((R+.19,-.04,TOP)),px((R+.15,-.14,0)),px((L-.145,-.14,0))])
+    roof=polygon([ridge,edge,edge+color(-4,44)*ratio,corner+color(3,45)*ratio,corner])
+    unit=polygon([px(trans(x,y,z)) for x,y,z in [(-.987,.35,.582),(.982,.35,.582),(.987,-.365,.562),(.987,-.36,-.552),(-.987,-.36,-.55),(-.987,.35,-.55)]])
+    return np.maximum(wall,roof),unit
+def air_setup():
+    """Two C1-continuous cubic arcs per streamline. Their endpoints are on the rear face."""
+    rng=np.random.default_rng(831)
+    out=[]
+    for j in range(22):
+        h=(j+rng.uniform(.08,.92))/22
+        depth=rng.uniform(1.67,2.81)
+        end=trans(-.62+.28*h,.39,.28*(h-.53))
+        # Lower streams roll behind the side; upper ones descend past the rear rim.
+        joint=np.array([-4.30+.59*h,1.48+.50*h,1.05+1.28*h])
+        tangent=np.array([.435-.099*h,-.12,-.118-.308*h])
+        spline=[(-6.84,depth,1.37+1.865*h),
+                (-5.81,depth+.46,1.54+(.89*h)+.327*cos(h*5.8)),
+                joint-tangent,joint,joint+tangent,(-3.812+.368*h,1.58,.488+.686*h),end]
+        out.append((np.stack([px(u) for u in spline]),rng.uniform(0,tau),h,
+                    rng.uniform(.86,1.17),rng.uniform(.62,1.5)))
+    return out
+def wind_trace(track,controls,phase,h,speed,width,t):
+    # A spatially continuous moving light texture integrated over the shutter.
+    # No sparse moving particles. The finite train has a trailing edge, not a global fade.
+    u=np.linspace(0,1,1580,dtype='f')
+    v=np.minimum(1,u/.58)
+    x=(1-v)**3;y=3*v*(1-v)**2;z=3*v*v*(1-v)
+    nd=controls[0,:,None]*x+controls[1,:,None]*y+controls[2,:,None]*z+controls[3,:,None]*v**3
+    v=np.maximum(0,(u-.58)/.42)
+    nd+=(controls[3,:,None]*((1-v)**3-1)+controls[4,:,None]*3*v*(1-v)**2
+          +controls[5,:,None]*3*v*v*(1-v)+controls[6,:,None]*v**3)
+    wave=8.5*u-3.93*t+phase
+    breeze=np.sin(pi*u)**2
+    nd[0]+=ratio*breeze*(10.1*np.cos(wave*.71)+6.1*np.sin(9*u-2.86*t+3.7*h))
+    nd[1]+=ratio*breeze*(10.8*np.sin(wave)+14.4*np.sin(7*u-3.27*t+5.82*h))
+    x,y=nd
+    s=u**.89
+    # Time-varying stream width and long overlapping luminous filaments average
+    # short-scale variation over 0.82 frames. The end of the train travels rearward.
+    density=np.zeros_like(u)
+    for dt in np.linspace(-.41,.41,7):
+        tau0=t+dt/24.
+        front=(tau0-1.94-.051*h)/.403
+        tail=sm((u-front+.076)/.148)
+        p=s-(.46*tau0+.075*tau0*tau0)*speed
+        density+=tail*(.081+.376*(.5+.5*np.cos(14.2*p+phase))**3+
+                       .146*(.5+.5*np.cos(30.2*p+.61*phase))**6)
+    # Uniform optical energy along the full curve independent of vertex spacing.
+    density*=np.hypot(np.gradient(x),np.gradient(y))*(.91/7)*sm(u/.145)*(1-sm((u-.804)/.167))
+    radius=(width*(1.13+.36*np.sin(7.7*u-4.25*t+phase))+.28)*ratio
+    ix=x.astype(int);iy=y.astype(int)
+    for dx in (0,1):
+        xx=ix+dx
+        for dy in (0,1):
+            yy=iy+dy;ok=(xx>=0)&(xx<track.shape[1])&(yy>=0)&(yy<track.shape[0])
+            val=density*(1-np.abs(x-xx))*(1-np.abs(y-yy))*radius
+            np.add.at(track,(yy[ok],xx[ok]),val[ok])
+def streaks(base,t,paths,unit):
+    if t>=2.39:return
+    w=int(W*.33);track=np.zeros((H,w),'f')
+    for path in paths:wind_trace(track,*path,t)
+    d=-unit[:,:w]
+    # The visible part turns away before the ray meets the rear lip.
+    beam=blur(track,1)*sm((d+3)/29)
+    filaments=blur(track,2)*sm((d+6)/37)
+    halo=blur(beam,round(10*ratio),3)
+    wide=blur(beam,round(28*ratio),6)
+    base[:,:w]+=beam[:,:,None]*color(.321,.832,1.48)+filaments[:,:,None]*color(.13,.519,1.14)
+    base[:,:w]+=halo[:,:,None]*color(.054,.379,.89)+wide[:,:,None]*color(.052,.185,.425)
+
+def flakeset():
+    rng=np.random.default_rng(871)
+    out=[]
+    for layer,n,rad,speed in [(0,275,1.24,43),(1,138,1.81,79),(2,37,4.21,131)]:
+        for j in range(n):
+            out.append((layer,rng.uniform(-80,2010),rng.uniform(-75,1165),rng.uniform(.48,1.19)*rad,rng.uniform(.73,1.41)*speed,rng.random()*tau,rng.uniform(.48,1.33)))
+    return out
+def snowfall(base,t,flakes,house,unit):
+    for layer,a,b,r,s,phase,brightness in flakes:
+        x=(a+t*s*.212+s*.201*sin(phase+1.879*t)+65)%2050-65
+        y=(b+t*s+sin(phase+2.46*t)*s*.054+65)%1210-65
+        xx=int(x*ratio);yy=int(y*ratio)
+        if xx<0 or yy<0 or xx>=W or yy>=H:continue
+        alpha=brightness*(.45 if layer==0 else .51 if layer==1 else .128)
+        if layer!=2:
+            alpha*=ease(-house[yy,xx],0,14)*ease(-unit[yy,xx],0,10)
+            alpha*=1-ease(y,620 if layer==0 else 790,785 if layer==0 else 948)
+        else:alpha*=ease(-house[yy,xx],9,34)
+        alpha*=ease(min(x,y,1920-x,1080-y),0,25)*(1-.69*ease(y,872,1000))
+        if alpha<.001:continue
+        k=int(3*r*ratio+4)
+        i=max(0,yy-k);j=max(0,xx-k);l=min(yy+k+1,H);m=min(xx+k+1,W)
+        sy=(Y[i:l]-y);sx=(X[:,j:m]-x)-sy*.23
+        gauss=np.exp(-((sx/r)**2+(sy/(r+.009*s))**2))
+        gauss*=sm((-house[i:l,j:m]-1)/11)
+        base[i:l,j:m]+=gauss[:,:,None]*color(.67,.82,1.)*alpha
+def insert_crop(a,patch,box,amount=1):
+    h,w=patch.shape[:2];x=int(box[0]*W);y=H-int(box[3]*H)
+    mask=sm(np.minimum(np.arange(w),np.arange(w)[::-1]).astype('f')/13)[None,:]*sm(np.minimum(np.arange(h),np.arange(h)[::-1]).astype('f')/13)[:,None]
+    a[y:y+h,x:x+w]+=(patch-a[y:y+h,x:x+w])*(amount*mask[:,:,None])
+def rotor(a,frame,rot):
+    # 12 shutter samples of the actual 5-blade assembly. Phase interpolation is
+    # independent of both frame count and the motion of the air.
+    stack=np.zeros_like(rot[0])
+    for dt in (np.arange(12)+.5)*( .8/12)-.4:
+        f=(rotor_angle(frame+dt)*FAN_N*5/tau)%FAN_N;i=math.floor(f)
+        stack+=rot[i]*(1-(f-i))+rot[(i+1)%FAN_N]*(f-i)
+    insert_crop(a,stack/12,FAN_BOX)
+def pulses(a,t):
+    # Across the dry gap: staggered sheaves of light. Both ends refer to the
+    # respective physical tube positions. Only the receiver turns amber.
+    if not 2.06<t<3.88:return
+    for i,(z,start) in enumerate([(.257,2.12),(.079,2.396),(-.107,2.714),(.249,2.962),(-.10,3.19)]):
+        u=(t-start)/.468
+        if not 0<u<1.40:continue
+        p=px(trans(.016,.008,z))/ratio;q=px(trans(.321,.018,z))/ratio
+        x0=max(0,int((p[0]-32)*ratio));x1=int((q[0]+36)*ratio)
+        y0=int((q[1]-39)*ratio);y1=int((p[1]+39)*ratio)
+        xx=X[:,x0:x1];yy=Y[y0:y1]
+        g=(xx-p[0])/(q[0]-p[0]);k=(yy-p[1])-(q[1]-p[1])*g
+        crop=a[y0:y1,x0:x1]
+        wave=(u-.052)*1.11
+        gate=ease(u,0,.19)*(1-ease(u,.931,1.327))
+        ray=sm((g+.047)/.113)*(1-sm((g-.92)/.157))*gate
+        head=np.exp(-np.square((g-wave)/.245));tail=np.exp(-np.square((g-wave+.22)/.45))
+        power=ray*(1.12*head+.398*tail)
+        wh=sm((g+.13)/.91)[:,:,None]
+        for j in (-1,0,1):
+            dy=k-j*(6.35-3.9*g)-1.6*np.sin(4.77*g-u*3.25+i)
+            spot=np.exp(-np.square(dy/(1.59 if j else 2.04)))
+            energy=(spot+.136*np.exp(-np.square(dy/8.66)))*power
+            crop+=energy[:,:,None]*((1-wh)*color(.36,1.2,1.92)+wh*color(2.33,1.73,.654))
+        glow=np.exp(-np.square((xx-q[0])/11)-np.square(k/19))*ease(u,.525,.98)*(1-ease(u,1.007,1.374))
+        crop+=glow[:,:,None]*color(1.21,.741,.207)
+
+def composite(frames):
+    closed,blue,amber,room=[read(n) for n in ('closed','blue','amber','room')]
+    bounce=read('bounce')
+    assert blue.shape[:2]==(H,W)
+    rot=[read('fan%02d'%j) for j in range(FAN_N)]
+    house,unit=mattes();paths=air_setup();flakes=flakeset()
+    dist,clock,seg=paint_path()
+    occl=sm((-np.maximum(house,unit)-2.5)/9)
+    far=occl*(1-sm((Y-518)/316))
+    roll=sm((Y-812)/257)
+    # A few octaves of stationary mist impart atmospheric texture to distant silhouettes.
+    rng=np.random.default_rng(3349)
+    mist=np.zeros((H,W),'f')
+    for grid,amount in [(240,.37),(107,.21),(62,.13),(21,.062),(8,.026)]:
+        x=X/grid;y=Y/(grid*.48);i=x.astype(int);j=y.astype(int)
+        g=rng.standard_normal((int(j.max()+2),int(i.max()+2))).astype('f')
+        u=sm(x-i).astype('f');v=sm(y-j).astype('f')
+        mist+=amount*((g[j,i]*(1-u)+g[j,i+1]*u)*(1-v)+(g[j+1,i]*(1-u)+g[j+1,i+1]*u)*v)
+    mist*=1-sm((Y-181)/448)
+    # Thin cyan mountain haze and selective diffusion behind the focal plane.
+    def grade(a):
+        # A shallow peripheral defocus only on near trees outside the architecture.
+        peripheral=sm((178-X)/102)+sm((X-1758)/76)
+        edgeblur=sm((-house-4)/20)*peripheral*sm((Y-426)/182)*sm((846-Y)/45)
+        a+=(blur(a,max(1,round(ratio*2)))-a)*edgeblur[:,:,None]*.90
+        b=blur(a,round(4*ratio),2)
+        a+=(b-a)*(far*.863)[:,:,None]
+        a+=far[:,:,None]*(.20+.403*np.exp(-np.square((Y[:,:,None]-349)/218)))*color(.015,.029,.061)
+        a*=1+((-.35+.34*mist)*far)[:,:,None]
+        a+=((far*mist)*.29)[:,:,None]*color(.009,.016,.027)
+        return a
+    closed=grade(closed);blue=grade(blue);amber=grade(amber);room=grade(room)
+    # Indirect bounce and transmission through real geometry are captured separately.
+    # Only a visible mesh can contribute to the heat front, also at the wall.
+    unitmask=sm((unit+36)/34)
+    houselight=sm((X-605)/238)*sm((house+231)/226)
+    closed_delta=(closed-blue)*sm((unit+58)/42)[:,:,None]
+    red_delta=(amber-blue)*sm((17-dist)/9)[:,:,None]
+    visible=sm((red_delta[:,:,0]-.048)/.81)
+    # Render a warm, unenergized plate too. This avoids subtracting two bright
+    # pipe renders from a dark metal line while the room is warming up.
+    bounce=grade(bounce)
+    indirect=(bounce-blue)*houselight[:,:,None]
+    warm_front=(room-bounce)*sm((17-dist)/9)[:,:,None]-red_delta
+    dt=np.where(seg==1,.16,np.where(seg==2,.024,.019)).astype('f')
+    dt=np.where((seg==4)&(X<1005),.028,dt).astype('f')
+    base_vig=(1-.128*((X-950)/1060)**2-.09*((Y-485)/615)**2)*(1-.614*roll)
+    # Exposure adjustment restricted to the building and its cold glass returns.
+    interior=sm((X-859)/55)*sm((1798-X)/78)*sm((Y-277)/63)*sm((827-Y)/50)
+    outline=(.119*np.exp(-np.square((unit-2)/1.56))+.047*np.exp(-np.square((unit-1)/4.92)))*unitmask
+    touch=np.exp(-np.square((X-353)/112)-np.square((Y-640)/75))
+    shine=np.exp(-np.square((X-618)/97)-np.square((Y-845)/31))*sm((-unit+1)/18)
+    shade=sm((X-1261)/27)*sm((1450-X)/30)*sm((Y-337)/20)*sm((488-Y)/26)
+
+    im=bpy.data.images.new('Final | AgX delivery',width=W,height=H,alpha=True,float_buffer=True)
+    sc.render.image_settings.file_format='PNG';sc.render.image_settings.color_mode='RGB';sc.render.image_settings.color_depth='8'
+    sc.render.image_settings.compression=27
+    buf=np.ones((H,W,4),'f')
+    target=WORK/'png_v3' if args.action=='finish' else QC/(args.out or args.cache)
+    target.mkdir(exist_ok=True,parents=True)
+    log('ready',len(frames))
+    for f in frames:
+        t=(f-1)/24
+        a=blue.copy()
+        if f<=40:
+            a+=closed_delta;rotor(a,f,rot)
+        elif f<55:
+            # Exact Cycles render of the moving cut plane for these frames.
+            patch=read('peel%02d'%f)
+            # Keep the calibrated lens/sky response outside the actual silhouette.
+            l=int(W*SHELL_BOX[0]);j=H-int(H*SHELL_BOX[3]);h,w=patch.shape[:2]
+            section=unit[j:j+h,l:l+w]
+            insert_crop(a,patch,SHELL_BOX,sm((section+5)/4.8)[:,:,None])
+        rim=ease(t,1.428,1.702)*(.53+.62*(1-ease(t,1.81,2.44)))
+        if rim>0:a+=outline[:,:,None]*color(.695,1.39,2.06)*rim
+        if t>2.06:
+            pulses(a,t)
+            v=sm((t-clock+dt)/(2*dt))
+            cream=4*v*(1-v)*(seg==1)*visible
+            flow=4*v*(1-v)*(seg>1)*visible
+            # The cool return is less luminous than the hot supply.
+            regain=1-.37*sm((clock-5.07)/.266)
+            a+=red_delta*(v*regain)[:,:,None]
+            a+=cream[:,:,None]*color(2.22,2.43,1.37)
+            a+=flow[:,:,None]*color(.825,.497,.102)
+            a+=shine[:,:,None]*color(.186,.037,.005)*ease(t,2.84,3.89)
+        if t<2.41:
+            a+=touch[:,:,None]*color(.006,.04,.095)*(1-ease(t,2.222,2.39))
+            streaks(a,t,paths,unit)
+        if t>4.4:
+            delay=.51*sm((775-Y)/446)
+            u=sm((t-4.401-delay)/(1.508-.86*delay))
+            a+=indirect*u[:,:,None]+warm_front*(u*v*regain)[:,:,None]
+        else:u=0
+        a*=1-(interior*(1-u)*.118)[:,:,None]
+
+        snowfall(a,t,flakes,house,unit)
+        # Scene-linear glare, before AgX. Tint scattered light by its own source.
+        knee=sm((np.max(a,axis=2)-.46)/1.21)
+        source=a*knee[:,:,None]
+        a+=blur(source,round(8*ratio),4)*.139+blur(source,round(30*ratio),8)*.107
+        a*=base_vig[:,:,None]
+        # Preserve the amber hue through the AgX shoulder, without shifting snow whites.
+        heat=sm((a[:,:,0]-a[:,:,2]-.286)*1.334)*sm((13-dist)/8)
+        a[:,:,2]*=1-.81*heat
+        a[:,:,1]+=a[:,:,0]*heat*.037
+        a[:,:,0]*=1+.115*heat
+        # A soft shoulder on the linen shade preserves the pleating and the pendant's hue.
+        bright=np.max(a,axis=2)
+        shoulder=.61+.44*(1-np.exp(-np.maximum(bright-.61,0)/.44))
+        a*=1-(shade*np.maximum(0,1-shoulder/np.maximum(.001,bright)))[:,:,None]
+        # Encode with Blender's display transform.
+        buf[:,:,:3]=np.maximum(a[::-1],0)
+        im.pixels.foreach_set(buf.ravel());im.update()
+        im.save_render(str(target/('f%04d.png'%f)),scene=sc)
+        if len(frames)<24 or f%6==0:log('frame',f,round(t,3))
+if args.action in ('preview','finish'):
+    composite(args.frames if args.action=='preview' else list(range(1,145)))
+if args.action=='measure':
+    import json
+    house,unit=mattes()
+    def bounds(mask):
+        y,x=np.nonzero(mask)
+        return [int(x.min()),int(y.min()),int(x.max()),int(y.max())]
+    def box_bounds(pts):
+        uv=np.array([px(v) for v in pts])
+        return np.r_[np.floor(uv.min(axis=0)),np.ceil(uv.max(axis=0))].astype(int).tolist()
+    def ground(w,d,b,z):
+        return [trans(i*w/2,j*d/2,v) for v in (z-b/2,z+b/2) for i in (-1,1) for j in (-1,1)]
+    masks={'housing':bounds(unit>0),'house_holdout':bounds(house>0),
+           'cold':box_bounds(COLD),'water':box_bounds(WATER),'supply':box_bounds(feed),'floor':box_bounds(runs),'return':box_bounds(back),'heat_path_centerline':box_bounds(WATER+LOOP),
+           'pad':box_bounds(ground(UNIT_W+.296,UNIT_D+.294,.136,-UZ+.045)),
+           'feet':box_bounds(ground(1.71,.713,.21,-.61)),
+           'plinth':box_bounds([(x,y,z) for x in (L-.11,R+.11) for y in (-.12,D+.12) for z in (-.038,.27)])}
+    print(json.dumps(masks,indent=2));(QC/'projection.json').write_text(json.dumps(masks,indent=2)+'\n')

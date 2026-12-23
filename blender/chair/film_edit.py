@@ -15,9 +15,12 @@ from PIL import Image, ImageDraw, ImageFont
 from film import (
     CACHE,
     CUTS,
+    EDITS,
     FF,
     FPS,
     LABELS,
+    MATCH_LIFT,
+    NATIVE,
     OUT,
     REELS,
     TOTAL,
@@ -352,7 +355,7 @@ def reader(path):
         cap.release()
 
 
-def write_movie(frames, path, count, crf=15, size=(W, H)):
+def write_movie(frames, path, count, crf=15, size=(W, H), native=False):
     tmp = path.with_suffix(".pending.mp4")
     args = [
         FF,
@@ -399,6 +402,14 @@ def write_movie(frames, path, count, crf=15, size=(W, H)):
         "+faststart",
         str(tmp),
     ]
+    if native:
+        if path.exists():
+            raise FileExistsError(path)
+        # Explicit H.264 VUI signalling in addition to the MP4 colour tags.
+        args[-1:-1] = [
+            "-x264-params","colorprim=bt709:transfer=bt709:colormatrix=bt709",
+            "-bsf:v","h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1",
+        ]
     received = 0
     with subprocess.Popen(args, stdin=subprocess.PIPE) as stream:
         for image in frames:
@@ -413,12 +424,12 @@ def write_movie(frames, path, count, crf=15, size=(W, H)):
     tmp.replace(path)
 
 
-def preview_cloth(frame):
-    """Limit undersampling of pale woven panels in the half-size edit only.
+def preview_cloth(frame, scale=1):
+    """Limit undersampling of pale woven panels in the clean edit.
 
     Preserve hard boundaries and the zipper. Compute a soft fabric matte from
     low saturation, dye tint and continuous luminance, not a screen rectangle.
-    No such processing enters the high-resolution comparison or 12-frame test.
+    Distances are specified in the original preview's screen coordinates.
     """
     b, g, r = [ch.astype(np.float32) for ch in cv2.split(frame)]
     grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -434,12 +445,12 @@ def preview_cloth(frame):
         * ramp01((224 - g) * 0.05)
     )
     # Erode away zipper teeth, needles and other edges before filtering.
-    radius = np.ones((5, 5), np.uint8)
+    radius = np.ones((4*scale+1,)*2, np.uint8)
     spread = cv2.dilate(grey, radius) - cv2.erode(grey, radius)
     cloth *= ramp01((97.0 - spread) * 0.04)
-    matte = cv2.GaussianBlur(cv2.erode(cloth, radius), (13, 13), 2.25)
-    medium = cv2.GaussianBlur(grey, (0, 0), 0.44)
-    low = cv2.GaussianBlur(grey, (0, 0), 4.15)
+    matte = cv2.GaussianBlur(cv2.erode(cloth, radius), (12*scale+1,)*2, 2.25*scale)
+    medium = cv2.GaussianBlur(grey, (0, 0), 0.44*scale)
+    low = cv2.GaussianBlur(grey, (0, 0), 4.15*scale)
     residual = low.astype(np.float32) - medium
     correction = matte * 0.92 * np.clip(residual, -32, 32)
     return np.clip(frame + correction[:, :, None] + 0.5, 0, 255).astype(np.uint8)
@@ -473,41 +484,53 @@ def grade_cut(frame, i):
 LOCKS = {"lift": ("lift", "knead"), "depth": ("depth",), "spin": ("spin",)}
 
 
-def plate_mask(key):
+def plate_mask(key, clips=None, scale=1, output=OUT):
     """Build one time-invariant mask from the full sweep, unrelated to alpha.
 
     Keep all live light transport in the swept tyre bounds, at disocclusions,
     at changing silhouettes and wherever illumination varies materially.
     Isolated +/-1 code-value noise does not punch a moving hole in the plate.
     """
-    low = np.full((H, W, 3), 255, np.uint8)
+    if clips is None:
+        clips = [(a, b, CACHE/(name+".mkv")) for name in LOCKS[key]
+                 for a,b in [REELS[name]]]
+    low = np.full((H*scale, W*scale, 3), 255, np.uint8)
     high = np.zeros_like(low)
-    swept = np.zeros((H, W), np.uint8)
-    for name in LOCKS[key]:
-        first, stop = REELS[name]
-        for i, im in enumerate(reader(CACHE / (name + ".mkv")), first):
+    swept = np.zeros(low.shape[:2], np.uint8)
+    variation = np.zeros_like(swept)
+    for first, stop, path in clips:
+        if scale == 2 and key == "lift" and first == CUTS[3]:
+            # Both shots meet in exactly the same pose. Use the maximum
+            # variation WITHIN each kernel, so the change of pixel footprint
+            # cannot unfreeze a stationary zip tooth, cushion or shell.
+            variation = np.max(high - low, axis=-1)
+            low.fill(255)
+            high.fill(0)
+        i = first-1
+        for i, im in enumerate(reader(path), first):
+            assert im.shape == low.shape
             cv2.min(im, low, low)
             cv2.max(im, high, high)
             for hull in roller_hulls(plan(i)):
-                cv2.fillConvexPoly(swept, np.rint(hull).astype(np.int32), 255)
+                cv2.fillConvexPoly(swept, np.rint(hull*scale).astype(np.int32), 255)
         assert i + 1 == stop
     # Expand the protected region beyond the tyre by 6 px. Keep temporally
     # varying indirect light outside that region, including on the strap.
-    swept = cv2.dilate(swept, np.ones((13, 13), np.uint8))
-    variation = np.max(high - low, axis=-1)
+    swept = cv2.dilate(swept, np.ones((12*scale+1,)*2, np.uint8))
+    variation = np.maximum(variation, np.max(high - low, axis=-1))
     # A compact guard for hard edges and a separate guard for broad shadows.
-    edges = cv2.dilate(variation, np.ones((5, 5), np.uint8))
-    broad = cv2.GaussianBlur(variation.astype(np.float32), (11, 11), 2.0)
+    edges = cv2.dilate(variation, np.ones((4*scale+1,)*2, np.uint8))
+    broad = cv2.GaussianBlur(variation.astype(np.float32), (10*scale+1,)*2, 2.0*scale)
     live = np.maximum(
         np.clip((edges.astype(np.float32) - 6) / 6, 0, 1),
         np.clip((broad - 3) / 4, 0, 1),
     )
     live[swept > 0] = 1
-    mix = np.minimum(1 - live, 1 - cv2.GaussianBlur(live, (13, 13), 2.2))
+    mix = np.minimum(1 - live, 1 - cv2.GaussianBlur(live, (12*scale+1,)*2, 2.2*scale))
     mix = np.clip(mix, 0, 1)
     assert np.max(mix[swept > 0]) == 0 and np.max(mix[variation >= 12], initial=0) == 0
     assert cv2.imwrite(
-        str(OUT / f"plate_r7_{key}.png"), np.rint(255 * mix).astype(np.uint8)
+        str(output / f"plate_r7_{key}.png"), np.rint(255 * mix).astype(np.uint8)
     )
     print("Static plate", key, "effective area", round(float(mix.mean()), 4))
     if key == "lift":
@@ -518,14 +541,14 @@ def plate_mask(key):
         view=plan(90)
         outline=[view.xy(pt(p, -27)) for p in path]
         outline.extend(view.xy(pt(p, 27)) for p in reversed(path))
-        strip=np.zeros((H,W), np.uint8)
-        cv2.fillPoly(strip, [np.rint(outline).astype(np.int32)], 255)
-        inside = cv2.erode(strip,np.ones((5,5),np.uint8)).astype(np.float32)/255
+        strip=np.zeros_like(swept)
+        cv2.fillPoly(strip, [np.rint(np.asarray(outline)*scale).astype(np.int32)], 255)
+        inside = cv2.erode(strip,np.ones((4*scale+1,)*2,np.uint8)).astype(np.float32)/255
         detail = inside * np.clip((32.-edges.astype(np.float32))/12.,0,1)
         detail[swept>0] = 0
-        detail *= cv2.GaussianBlur(detail,(11,11),2.0)
+        detail *= cv2.GaussianBlur(detail,(10*scale+1,)*2,2.0*scale)
         assert not np.any(detail[swept>0])
-        assert cv2.imwrite(str(OUT/"weave_r7.png"),np.rint(255*detail).astype(np.uint8))
+        assert cv2.imwrite(str(output/"weave_r7.png"),np.rint(255*detail).astype(np.uint8))
     return mix
 
 
@@ -540,20 +563,21 @@ def plate_inputs():
     return values
 
 
-def graded(frames, plates):
+def graded(frames, plates, scale=1, cache=CACHE, masks=OUT):
     # The web and camera have exactly the same transform from f89 through
     # f368. Work inside a strip, without sampling any other time index.
     from rack_qc import optical_filter
 
-    weave = cv2.imread(str(OUT/"weave_r7.png"),cv2.IMREAD_GRAYSCALE)
-    x,y,w,h = cv2.boundingRect(weave)
-    roi=np.s_[y:y+h,x:x+w]
-    detail = weave[roi][:,:,None].astype(np.float32)/255.
+    if "lift" in plates:
+        weave = cv2.imread(str(masks/"weave_r7.png"),cv2.IMREAD_GRAYSCALE)
+        x,y,w,h = cv2.boundingRect(weave)
+        roi=np.s_[y:y+h,x:x+w]
+        detail = weave[roi][:,:,None].astype(np.float32)/255.
     for index, name, frame in frames:
         # f89 has the same camera, pose and alpha as f90.
         k = "lift" if index == 89 else name
         if 82 <= index < 89:
-            base = cv2.imread(str(CACHE / f"plate_{index}.png"))
+            base = cv2.imread(str(cache / f"plate_{index}.png"))
             assert base.shape == frame.shape
             mix = plates["lift"][1] * (0.5 - 0.5 * np.cos(np.pi * (index - 81) / 8))
             frame = cv2.blendLinear(
@@ -567,7 +591,7 @@ def graded(frames, plates):
                 # only where the high-frequency residual is small. A real
                 # moving hard shadow or glint keeps its own rendered edge.
                 delta = base[roi].astype(np.float32)-frame[roi]
-                light = cv2.GaussianBlur(delta, (0, 0), 2.8)
+                light = cv2.GaussianBlur(delta, (0, 0), 2.8*scale)
                 fine = delta - light
                 guard = np.clip((9 - np.max(np.abs(fine), axis=2, keepdims=True)) / 5, 0, 1)
                 # Softly shrink sub-code fluctuations. At most 0.75/255,
@@ -576,7 +600,7 @@ def graded(frames, plates):
                 corrected = frame[roi] + detail * guard * (fine + quiet)
                 frame[roi] = np.clip(np.rint(corrected), 0, 255).astype(np.uint8)
         if index < CUTS[4] or index >= CUTS[7]:
-            frame = preview_cloth(frame)
+            frame = preview_cloth(frame, scale)
         if name == "wide":
             frame = optical_filter(frame, index)
         yield grade_cut(frame, index)
@@ -595,6 +619,72 @@ def reels():
 
 def assemble():
     yield from graded(reels(), plate_inputs())
+
+
+def native_clips():
+    """Validate coverage, not just the total count, before either encode."""
+    from deliver_r7 import jobs, path
+
+    clips = []
+    for a, b, ref in sorted(jobs()):
+        movie = path(a,b,ref)
+        meta = json.loads(movie.with_suffix(".json").read_text())
+        assert meta["frames"] == list(range(a,b)) and meta["reference"] == ref
+        key = meta["stage"]
+        assert REELS[key][0] <= a < b <= REELS[key][1]
+        if ref:
+            i = a-1
+            for i, im in enumerate(reader(movie), a):
+                assert im.shape == (1080,1920,3)
+                tag = i if key == "reveal" else key
+                assert cv2.imwrite(str(NATIVE / f"plate_{tag}.png"), im,
+                                   [cv2.IMWRITE_PNG_COMPRESSION, 1])
+            assert i == b-1
+        else:
+            clips.append((a,b,movie,key))
+    assert [i for a,b,_,_ in clips for i in range(a,b)] == [
+        i for a,b in EDITS.values() for i in range(a,b)]
+    return clips
+
+
+def native_clean():
+    """Only native, lossless Blender reels enter the finishing graph."""
+    from deliver_r7 import match_path
+    clips = native_clips()
+    for part, (start, stop) in EDITS.items():
+        selected = [(a,b,path,key) for a,b,path,key in clips if start <= a < stop]
+        group = "lift" if part == "A" else "depth"
+        sources = [(a,b,path) for a,b,path,key in selected if key in LOCKS[group]]
+        mix = plate_mask(group, sources, 2, NATIVE)
+        base = cv2.imread(str(NATIVE/f"plate_{group}.png"))
+        assert base.shape == (1080,1920,3)
+        plates = {name:(base,mix) for name in LOCKS[group]}
+
+        def frames():
+            pos = start
+            for a, b, path, key in selected:
+                assert pos == a
+                # Change only the spatial footprint, never the frame time.
+                # Use two fixed Cycles filters for each identical pose.
+                wide = reader(match_path()) if (a,b) == MATCH_LIFT else None
+                for im in reader(path):
+                    assert im.shape == (1080,1920,3) and pos < b
+                    if wide is not None:
+                        u = (pos - a + 1) / (b - a)
+                        weight = u*u*(3-2*u)
+                        alt = next(wide)
+                        assert alt.shape == im.shape
+                        im = cv2.addWeighted(im,1-weight,alt,weight,0)
+                    yield pos, key, im
+                    pos += 1
+                assert pos == b
+                assert wide is None or next(wide,None) is None
+            assert pos == stop
+
+        dest = OUT / f"r7_1080_{part}.mp4"
+        write_movie(graded(frames(), plates, 2, NATIVE, NATIVE), dest, stop-start,
+                    crf=10, size=(1920,1080), native=True)
+        print("Encoded",dest,start,stop-1,flush=True)
 
 
 def make_sheets(path):
@@ -647,6 +737,8 @@ def make_sheets(path):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--native",action="store_true",
+                        help="With --clean, deliver 1920x1080 ranges A and B only")
     parser.add_argument(
         "--clean",
         action="store_true",
@@ -659,6 +751,11 @@ def main():
         "--sheets", action="store_true", help="Inspect the existing preview only"
     )
     args = parser.parse_args()
+    if args.native:
+        if not args.clean or args.sheets or args.no_callouts:
+            parser.error("Use --native --clean by itself")
+        native_clean()
+        return
     plain = OUT / "preview_r7_clean.mp4"
     dst = OUT / "preview_r7.mp4"
     if not args.sheets:

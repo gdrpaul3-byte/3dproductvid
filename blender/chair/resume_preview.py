@@ -19,14 +19,14 @@ def available():
     return int(re.search(r"(\d+)%", info).group(1))
 
 
-def run(script, args):
+def run(script, args, cache_dir=CACHE):
     env = {**os.environ, "OMP_NUM_THREADS": "3", "OPENBLAS_NUM_THREADS": "1",
            "VECLIB_MAXIMUM_THREADS": "1", "TBB_NUM_THREADS": "3"}
     while True:
         found = subprocess.run(["pgrep", "-x", "Blender"], capture_output=True)
         if found.returncode not in (0, 1) or found.stderr:
             raise RuntimeError("Cannot check for another Blender process")
-        if found.returncode == 1 and available() >= 30 and shutil.disk_usage(CACHE).free > 5 * 2**30:
+        if found.returncode == 1 and available() >= 30 and shutil.disk_usage(cache_dir).free > 5 * 2**30:
             break
         print("Waiting for Blender, memory or disk", flush=True)
         time.sleep(20)
@@ -34,6 +34,7 @@ def run(script, args):
            "1", "-P", str(HERE / script), "--", *args]
     print("RUN", cmd, flush=True)
     with subprocess.Popen(cmd, env=env) as child:
+        low_polls = 0
         while child.poll() is None:
             try:
                 child.wait(timeout=10)
@@ -42,7 +43,8 @@ def run(script, args):
                 rss = subprocess.run(["ps","-o","rss=","-p",str(child.pid)],
                                      capture_output=True,text=True).stdout.strip()
                 print("MEM", free, rss, flush=True)
-                if free < 18 or int(rss or 0) > 5 * 1024**2:
+                low_polls = low_polls + 1 if free < 18 else 0
+                if free < 15 or low_polls >= 2 or int(rss or 0) > 5 * 1024**2:
                     child.terminate()
                     raise MemoryError("Stopped this renderer to protect the machine")
         if child.returncode:

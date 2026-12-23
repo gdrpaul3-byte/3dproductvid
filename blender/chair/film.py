@@ -23,6 +23,9 @@ from calibration import M, unit
 
 OUT = HERE.parents[1] / "out/massage_chair"
 CACHE = OUT / ".film7"
+NATIVE = OUT / ".r7_1080_work"
+EDITS = {"A": (0, 290), "B": (385, 470)}  # half-open film time
+MATCH_LIFT = (171, 189)  # match reconstruction to the next lens kernel at rest
 FF = str(Path.home() / ".local/bin/ffmpeg")
 FPS = 30
 TOTAL = 900
@@ -396,22 +399,47 @@ def apply_pose(scene, pose, p, check=False):
         cam.data.dof.focus_distance = p.distance * S
 
 
-def movie(stage, spp=2, probe=False):
+def movie(stage, spp=2, probe=False, span=None, reference=False, match=False):
     import bpy
 
-    quality = stage in TESTS
-    if quality:
+    quality = span is not None or stage in TESTS
+    if span is not None:
+        reel = stage
+        a, b = span
+    elif quality:
         reel, a = TESTS[stage]
         b = a + 12
     else:
         reel = stage
         a, b = REELS[stage]
+    if span is not None:
+        dest = NATIVE
+        name = ("wide" if match else "plate" if reference else "raw") + f"_{a:04d}_{b-1:04d}"
+        if (dest / (name + ".json")).exists():
+            raise FileExistsError(name)
+    else:
+        dest = CACHE if not quality else OUT
+        name = f"flicker_r7{stage[4:]}_12" if quality else stage
     sc, pose = build(reel, quality, spp=spp, baseline=stage == "test")
+    if span is not None:
+        # The Cycles reconstruction widths are already calibrated at native
+        # 1080p (2.18, or 3.85 on kneading). Screen mattes scale in film_edit.
+        assert (sc.render.resolution_x, sc.render.resolution_y,
+                sc.render.resolution_percentage) == (1920, 1080, 100)
+        if reference:
+            sc.cycles.samples = 48
+            sc.cycles.use_adaptive_sampling = False
+        if match:
+            assert not reference and reel == "lift" and span == MATCH_LIFT
+            # Persistent Cycles sessions cache their initial sampling LUT.
+            # Render a second, constant footprint for the identical frame.
+            sc.cycles.filter_width = 3.85
+            sc.cycles.samples = 48
+            sc.cycles.adaptive_min_samples = 24
+            sc.cycles.adaptive_threshold = 0.017
     frames = range(a, b)
     if probe:
         frames = sorted({a, a + (b - a) // 2, b - 1})
-    dest = CACHE if not quality else OUT
-    name = f"flicker_r7{stage[4:]}_12" if quality else stage
     folder = CACHE / "probe" if probe else dest
     folder.mkdir(exist_ok=True, parents=True)
     cmd = [
@@ -421,6 +449,8 @@ def movie(stage, spp=2, probe=False):
         "-y",
         "-f",
         "image2pipe",
+        "-threads",
+        "1",
         "-vcodec",
         "png",
         "-framerate",
@@ -435,14 +465,14 @@ def movie(stage, spp=2, probe=False):
         "-preset",
         "ultrafast",
         "-threads",
-        "3",
+        "1" if span is not None else "3",
         "-g",
         "15",
     ]
     tic = time.perf_counter()
     times = []
     tmp = folder / (name + ".pending.mkv")
-    with tempfile.TemporaryDirectory(dir=CACHE) as scratch:
+    with tempfile.TemporaryDirectory(dir=NATIVE if span is not None else CACHE) as scratch:
         sc.render.filepath = str(Path(scratch) / "one.png")
         with subprocess.Popen(cmd + [str(tmp)], stdin=subprocess.PIPE) as stream:
             for i in frames:
@@ -452,7 +482,7 @@ def movie(stage, spp=2, probe=False):
                 bpy.ops.render.render(write_still=True)
                 stream.stdin.write(Path(sc.render.filepath).read_bytes())
                 times.append(time.perf_counter() - t)
-                if len(times) % 20 == 0 or len(times) < 3 or i == b - 1:
+                if span is not None or len(times) % 20 == 0 or len(times) < 3 or i == b - 1:
                     print(
                         f"STEP {stage} {i} {len(times)}/{len(frames)} avg={np.mean(times):.3f}",
                         flush=True,
@@ -461,6 +491,9 @@ def movie(stage, spp=2, probe=False):
             raise RuntimeError("ffmpeg pipe failed")
     tmp.replace(folder / (name + ".mkv"))
     info = {
+        "stage": reel,
+        "reference": reference,
+        "adaptive": sc.cycles.use_adaptive_sampling,
         "start": a,
         "stop": b,
         "frames": list(frames),
@@ -473,13 +506,39 @@ def movie(stage, spp=2, probe=False):
     print("DONE", name, len(times), round(info["total"], 2), flush=True)
 
 
+def split_range(first, last):
+    """Inclusive CLI endpoints, retaining absolute frame indices in every shot."""
+    if not 0 <= first <= last < TOTAL:
+        raise ValueError((first, last))
+    for stage, (start, stop) in REELS.items():
+        a, b = max(first, start), min(last + 1, stop)
+        if a < b:
+            yield stage, (a, b)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("stages", nargs="+", choices=list(REELS) + list(TESTS))
+    parser.add_argument("stages", nargs="*")
+    parser.add_argument("--range", type=int, nargs=2, metavar=("FIRST", "LAST"),
+                        help="inclusive absolute film frames, with --quality")
+    parser.add_argument("--quality", action="store_true")
+    parser.add_argument("--plate", action="store_true", help="48-sample matching exposure")
+    parser.add_argument("--match-kernel", action="store_true",
+                        help="Ease into the native kneading filter at the end of lift")
     parser.add_argument("--spp", type=int, default=2, choices=range(1, 9))
     parser.add_argument("--probe", action="store_true")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :])
-    CACHE.mkdir(exist_ok=True, parents=True)
+    if args.match_kernel and (args.plate or args.range != [MATCH_LIFT[0], MATCH_LIFT[1]-1]):
+        parser.error("--match-kernel requires --quality --range 171 188 only")
+    if args.range is not None:
+        if not args.quality or args.stages or args.probe:
+            parser.error("Use --quality --range FIRST LAST [--plate] without shot names")
+        for key, span in split_range(*args.range):
+            movie(key, span=span, reference=args.plate, match=args.match_kernel)
+    elif args.quality or args.plate or not args.stages or set(args.stages)-set(REELS)-set(TESTS):
+        parser.error("Expected a valid shot or --quality --range FIRST LAST")
+    else:
+        CACHE.mkdir(exist_ok=True, parents=True)
     for key in args.stages:
         if key in TESTS and args.probe:
             parser.error("The full-resolution test is exactly twelve frames")
